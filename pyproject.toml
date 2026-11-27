@@ -26,6 +26,8 @@ dependencies = [
     # Window and tray icon (pystray is LGPL-3.0, used unmodified).
     "pystray>=0.19",
     "pillow>=10",
+    # Muting the PC output while streaming (Windows Core Audio).
+    "pycaw>=20240210",
 ]
 
 [project.scripts]

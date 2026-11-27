@@ -54,14 +54,23 @@ ondina-gui --hidden     # icon only (good for starting with Windows)
 Pick the speaker, the delay and the volume, then press **Play**. Closing the window
 keeps Ondina running next to the clock. Its icon turns teal while playing; click it to
 open the window again, or right-click it to play/stop, switch speaker, change the volume
-or quit. Ondina remembers your choices in `%APPDATA%\Ondina\settings.json`, and can
-start playing as soon as it opens.
+or quit. Ondina remembers your choices in `%APPDATA%\Ondina\settings.json`.
 
-To start Ondina with Windows, put a shortcut to `ondina-gui.exe --hidden` (in
-`.venv\Scripts`) in the folder that opens with `Win+R` → `shell:startup`.
+Options (in the window):
 
-If the speaker closes the session (another app such as TuneBlade, or an iPhone, started
-using it), Ondina stops and says so.
+| Option | What it does |
+| --- | --- |
+| Mute the PC speakers while streaming | On by default. Otherwise you hear everything twice: from the PC at once and from the speaker a moment later. Capture keeps working while muted. Ondina puts the mute back as it found it, also after a crash. |
+| Volume keys control the speaker | On by default. While streaming, the keyboard volume keys (up, down, mute) change the AirPlay speaker instead of the PC, with a small on-screen bar. When nothing is streaming they work as usual. |
+| Also Ctrl+Alt+Up / Down / M | For keyboards without volume keys. |
+| Volume step | 2, 4, 5 or 10 per key press. |
+| Start playing when Ondina opens | Connects to the last speaker on start. |
+| Start with Windows | Adds Ondina (hidden, in the tray) to your Windows sign-in apps. |
+
+If the speaker can't be found, or the connection drops (Wi-Fi hiccup, speaker
+restarting), Ondina keeps trying again after 2, 5, 10, 20 and then every 30 seconds.
+If the speaker is reachable but closes the session, another sender (TuneBlade, an
+iPhone, another PC) has taken it: Ondina stops and says so instead of fighting for it.
 
 ### Command line
 
@@ -155,6 +164,7 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 | zeroconf (via pyatv) | LGPL-2.1, used as an unmodified library |
 | cryptography (via pyatv) | Apache-2.0 / BSD |
 | pystray | LGPL-3.0, used unmodified |
+| pycaw, comtypes | MIT |
 | Pillow | MIT-CMU (HPND) |
 | certifi (via requests) | MPL-2.0, unmodified |
 | everything else pulled in | MIT, BSD, Apache-2.0 or PSF |
@@ -164,5 +174,7 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 Ondina manda l'audio del PC Windows a un altoparlante AirPlay (HomePod, Sonos…) in
 tempo reale, con il volume regolabile da tastiera (`+` / `-`). È scritto da zero e
 non contiene codice di altri programmi. Avvio rapido:
-`ondina-gui` apre la finestra e mette l'icona vicino all'orologio;
+`ondina-gui` apre la finestra e mette l'icona vicino all'orologio. Durante lo
+streaming silenzia le casse del PC, i tasti del volume regolano l'altoparlante, si
+riconnette da solo se la connessione cade e può avviarsi con Windows;
 da riga di comando: `ondina list`, poi `ondina play "Camera Da Letto" --latency 500`.
