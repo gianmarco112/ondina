@@ -7,7 +7,7 @@ Ondina is an independent open-source project written from scratch. It is not
 affiliated with Apple, and it contains no code or assets from any other AirPlay
 sender. AirPlay and HomePod are trademarks of Apple Inc.
 
-> Status: working prototype (command line). Tested on Windows 11 with a HomePod mini
+> Status: working prototype (command line). Tested by ear on Windows 11 with a HomePod mini
 > running software 27.2.1 and a Sonos Beam.
 
 ## How it works
