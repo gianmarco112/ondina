@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ondina"
+version = "0.1.0"
+description = "Stream Windows system audio to AirPlay speakers (HomePod, Sonos, ...)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Gianmarco" }]
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+dependencies = [
+    # RAOP / AirPlay 2 audio sender. 0.18 is the version this was tested with.
+    "pyatv>=0.18,<0.19",
+    # srptools 2.x changed its API and breaks pyatv 0.18's HAP pairing.
+    "srptools>=1,<2",
+    # WASAPI loopback capture and resampling (also a pyatv dependency).
+    "miniaudio>=1.59",
+]
+
+[project.scripts]
+ondina = "ondina.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
