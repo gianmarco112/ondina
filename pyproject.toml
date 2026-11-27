@@ -28,6 +28,9 @@ dependencies = [
     "pillow>=10",
     # Muting the PC output while streaming (Windows Core Audio).
     "pycaw>=20240210",
+    # Windows 11 look (Sun Valley ttk theme) and following light/dark mode.
+    "sv-ttk>=2.6",
+    "darkdetect>=0.8",
 ]
 
 [project.scripts]

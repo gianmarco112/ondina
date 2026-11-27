@@ -7,8 +7,18 @@ Ondina is an independent open-source project written from scratch. It is not
 affiliated with Apple, and it contains no code or assets from any other AirPlay
 sender. AirPlay and HomePod are trademarks of Apple Inc.
 
-> Status: working prototype (command line). Tested by ear on Windows 11 with a HomePod mini
-> running software 27.2.1 and a Sonos Beam.
+> Status: working prototype. Tested by ear on Windows 11 with a HomePod mini running
+> software 27.2.1.
+
+<p>
+  <img src="docs/window-dark.png" alt="Ondina window, dark theme, settings open" width="300">
+  <img src="docs/window-light.png" alt="Ondina window, light theme" width="300">
+</p>
+
+The window follows the Windows light/dark setting. While streaming, the keyboard volume
+keys show this bar:
+
+<img src="docs/volume-overlay.png" alt="On-screen volume bar" width="280">
 
 ## How it works
 
@@ -138,7 +148,8 @@ add a matching audio delay in the video player.
 * **HomePod / HomePod mini (27.x)**: works, no pairing needed. Recent HomePod software
   refuses senders whose RTSP User-Agent is not Apple-like; pyatv identifies itself as
   `AirPlay/550.10`, which is accepted.
-* **Sonos (AirPlay 2)**: works.
+* **Sonos (AirPlay 2)**: discovered and should work (it accepts third-party senders),
+  but not yet tested with Ondina.
 * **Apple TV**: usually refuses third-party senders unless "Allow access: Everyone"
   is set and the device is paired; not supported yet.
 
@@ -165,6 +176,8 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 | cryptography (via pyatv) | Apache-2.0 / BSD |
 | pystray | LGPL-3.0, used unmodified |
 | pycaw, comtypes | MIT |
+| sv-ttk | MIT |
+| darkdetect | BSD-3-Clause |
 | Pillow | MIT-CMU (HPND) |
 | certifi (via requests) | MPL-2.0, unmodified |
 | everything else pulled in | MIT, BSD, Apache-2.0 or PSF |

@@ -41,6 +41,7 @@ _TEXT = {
         "stop": "Stop",
         "refresh": "Refresh",
         "options": "Options",
+        "settings": "Settings",
         "autoplay": "Start playing when Ondina opens",
         "mute_pc": "Mute the PC speakers while streaming",
         "keys": "Volume keys control the speaker",
@@ -83,6 +84,7 @@ _TEXT = {
         "stop": "Ferma",
         "refresh": "Aggiorna",
         "options": "Opzioni",
+        "settings": "Impostazioni",
         "autoplay": "Avvia la riproduzione all'apertura",
         "mute_pc": "Silenzia le casse del PC durante lo streaming",
         "keys": "I tasti del volume regolano l'altoparlante",
@@ -178,10 +180,55 @@ def make_icon(playing: bool, size: int = 64) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
-class VolumeOverlay:
-    """Borderless, always-on-top volume bar shown above the taskbar."""
+# ---- theme -----------------------------------------------------------------
 
-    W, H = 300, 64
+PALETTE = {
+    "dark": {"bg": "#1c1c1c", "card": "#2b2b2b", "text": "#ffffff",
+             "muted": "#9d9d9d", "track": "#454545", "accent": "#4cc2ff",
+             "ok": "#6ccb5f", "warn": "#fce100", "err": "#ff99a4"},
+    "light": {"bg": "#fafafa", "card": "#ffffff", "text": "#1a1a1a",
+              "muted": "#5f5f5f", "track": "#d6d6d6", "accent": "#005fb8",
+              "ok": "#0f7b0f", "warn": "#9d5d00", "err": "#c42b1c"},
+}
+
+
+def _system_theme() -> str:
+    try:
+        import darkdetect
+
+        return "dark" if (darkdetect.theme() or "").lower() == "dark" else "light"
+    except Exception:
+        return "light"
+
+
+def _title_bar(win: tk.Misc, dark: bool) -> None:
+    """Ask Windows 10/11 to draw the title bar dark or light."""
+    try:
+        import ctypes
+
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        value = ctypes.c_int(1 if dark else 0)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old builds)
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
+            ) == 0:
+                break
+    except Exception:
+        pass
+
+
+def _round_rect(c: tk.Canvas, x0, y0, x1, y1, r, **kw):
+    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+           x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+
+class VolumeOverlay:
+    """Rounded, always-on-top volume card shown above the taskbar."""
+
+    W, H = 320, 72
+    KEY = "#010203"  # colour made transparent, gives the card round corners
 
     def __init__(self, root: tk.Tk) -> None:
         self.win = tk.Toplevel(root)
@@ -189,27 +236,36 @@ class VolumeOverlay:
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
         try:
-            self.win.attributes("-alpha", 0.92)
+            self.win.attributes("-transparentcolor", self.KEY)
+            self.win.attributes("-alpha", 0.96)
         except tk.TclError:
             pass
         self.canvas = tk.Canvas(
-            self.win, width=self.W, height=self.H, bg="#202020", highlightthickness=0
+            self.win, width=self.W, height=self.H, bg=self.KEY, highlightthickness=0
         )
         self.canvas.pack()
         self._job = None
+        self.theme = "dark"
 
     def show(self, name: str, volume: float, muted: bool) -> None:
+        p = PALETTE[self.theme]
         c = self.canvas
         c.delete("all")
-        c.create_text(16, 18, text=name, anchor="w", fill="#ffffff",
-                      font=("Segoe UI", 10))
+        _round_rect(c, 1, 1, self.W - 1, self.H - 1, 14, fill=p["card"],
+                    outline=p["track"])
+        glyph = "\U0001F507" if muted or volume == 0 else "\U0001F50A"
+        c.create_text(24, self.H // 2, text=glyph, fill=p["text"],
+                      font=("Segoe UI Emoji", 15))
+        c.create_text(52, 24, text=name, anchor="w", fill=p["muted"],
+                      font=("Segoe UI", 9))
         label = T["muted"] if muted else f"{volume:.0f}"
-        c.create_text(self.W - 16, 18, text=label, anchor="e", fill="#ffffff",
-                      font=("Segoe UI", 10, "bold"))
-        c.create_rectangle(16, 38, self.W - 16, 46, fill="#4a4a4a", width=0)
-        if not muted:
-            x = 16 + (self.W - 32) * volume / 100
-            c.create_rectangle(16, 38, x, 46, fill="#009688", width=0)
+        c.create_text(self.W - 18, self.H // 2 + 2, text=label, anchor="e",
+                      fill=p["text"], font=("Segoe UI Semibold", 14))
+        x0, x1, y = 52, self.W - 64, 46
+        c.create_line(x0, y, x1, y, fill=p["track"], width=4, capstyle="round")
+        if not muted and volume > 0:
+            c.create_line(x0, y, x0 + (x1 - x0) * volume / 100, y,
+                          fill=p["accent"], width=4, capstyle="round")
         sw = self.win.winfo_screenwidth()
         sh = self.win.winfo_screenheight()
         self.win.geometry(f"{self.W}x{self.H}+{(sw - self.W) // 2}+{sh - self.H - 110}")
@@ -247,9 +303,13 @@ class App:
         self.root = tk.Tk()
         self.root.title("Ondina")
         self.root.resizable(False, False)
+        self.root.minsize(380, 0)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        self._apply_theme(_system_theme())
         self._build_window()
         self.overlay = VolumeOverlay(self.root)
+        self.overlay.theme = self.theme
+        self._watch_theme()
 
         self.keys = winsys.VolumeKeys(lambda action: self.events.put(("key", action)))
         self.keys.ctrl_alt = self.ctrl_alt_var.get()
@@ -266,66 +326,135 @@ class App:
 
     # ---- window -----------------------------------------------------------
 
+    def _apply_theme(self, theme: str) -> None:
+        import sv_ttk
+
+        self.theme = theme
+        sv_ttk.set_theme(theme)
+        # sv-ttk sets its colours from a <<ThemeChanged>> handler that only runs
+        # when Tk gets to its event queue; run it now so widgets built next
+        # pick up the right colours.
+        try:
+            self.root.tk.call("configure_colors")
+        except tk.TclError:
+            pass
+        p = PALETTE[theme]
+        self.root.configure(bg=p["bg"])
+        style = ttk.Style()
+        style.configure("Title.TLabel", font=("Segoe UI Semibold", 17))
+        style.configure("Caption.TLabel", font=("Segoe UI", 9), foreground=p["muted"])
+        style.configure("Status.TLabel", font=("Segoe UI", 9), foreground=p["muted"])
+        style.configure("Value.TLabel", font=("Segoe UI Semibold", 11))
+        style.configure("Big.Accent.TButton", font=("Segoe UI Semibold", 12),
+                        padding=(10, 10))
+        style.configure("Link.TButton", font=("Segoe UI", 9))
+        if hasattr(self, "overlay"):
+            self.overlay.theme = theme
+        if hasattr(self, "dot"):
+            self._paint_dot()
+        _title_bar(self.root, theme == "dark")
+
     def _build_window(self) -> None:
-        f = ttk.Frame(self.root, padding=14)
-        f.grid(sticky="nsew")
-        f.columnconfigure(1, weight=1)
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=1)
+        outer = ttk.Frame(self.root, padding=(20, 16, 20, 14))
+        outer.grid(sticky="nsew")
+        outer.columnconfigure(0, weight=1)
+        s = self.settings
 
-        ttk.Label(f, text=T["receiver"]).grid(row=0, column=0, sticky="w", pady=4)
-        self.receiver_var = tk.StringVar(value=self.settings.get("receiver", ""))
+        # Header: icon, name, live status, refresh.
+        head = ttk.Frame(outer)
+        head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(1, weight=1)
+        try:
+            from PIL import ImageTk
+
+            self._logo = ImageTk.PhotoImage(make_icon(True, 40))
+            ttk.Label(head, image=self._logo).grid(row=0, column=0, rowspan=2,
+                                                   padx=(0, 12))
+        except Exception:
+            pass
+        ttk.Label(head, text="Ondina", style="Title.TLabel").grid(
+            row=0, column=1, sticky="w")
+        status_row = ttk.Frame(head)
+        status_row.grid(row=1, column=1, sticky="w")
+        self.dot = tk.Canvas(status_row, width=10, height=10, highlightthickness=0,
+                             bd=0)
+        self.dot.grid(row=0, column=0, padx=(1, 6))
+        self.status = ttk.Label(status_row, style="Status.TLabel", wraplength=290)
+        self.status.grid(row=0, column=1, sticky="w")
+        ttk.Button(head, text="⟳", width=3, command=self.refresh).grid(
+            row=0, column=2, rowspan=2, sticky="e")
+
+        # Speaker.
+        ttk.Label(outer, text=T["receiver"], style="Caption.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(18, 4))
+        self.receiver_var = tk.StringVar(value=s.get("receiver", ""))
         self.receiver_box = ttk.Combobox(
-            f, textvariable=self.receiver_var, state="readonly", width=34
-        )
-        self.receiver_box.grid(row=0, column=1, sticky="ew", padx=(8, 4))
-        ttk.Button(f, text=T["refresh"], command=self.refresh).grid(row=0, column=2)
+            outer, textvariable=self.receiver_var, state="readonly",
+            font=("Segoe UI", 11))
+        self.receiver_box.grid(row=2, column=0, sticky="ew")
+        self.receiver_box.bind("<<ComboboxSelected>>", lambda _e: self._on_receiver())
 
-        ttk.Label(f, text=T["source"]).grid(row=1, column=0, sticky="w", pady=4)
+        # Big play button.
+        self.play_button = ttk.Button(
+            outer, text=self._play_label(False), style="Big.Accent.TButton",
+            command=self.toggle)
+        self.play_button.grid(row=3, column=0, sticky="ew", pady=(16, 14))
+
+        # Volume.
+        vol = ttk.Frame(outer)
+        vol.grid(row=4, column=0, sticky="ew")
+        vol.columnconfigure(1, weight=1)
+        ttk.Label(vol, text="\U0001F508", font=("Segoe UI Emoji", 12)).grid(
+            row=0, column=0, padx=(0, 8))
+        self.volume_var = tk.DoubleVar(value=s.get("volume", 10))
+        ttk.Scale(vol, from_=0, to=100, variable=self.volume_var,
+                  command=self._on_volume_slider).grid(row=0, column=1, sticky="ew")
+        self.volume_label = ttk.Label(vol, width=5, anchor="e", style="Value.TLabel")
+        self.volume_label.grid(row=0, column=2, padx=(8, 0))
+        self._show_volume()
+
+        # Settings, folded away by default.
+        self.settings_open = False
+        self.settings_button = ttk.Button(
+            outer, text=self._settings_label(), style="Link.TButton",
+            command=self._toggle_settings)
+        self.settings_button.grid(row=5, column=0, sticky="w", pady=(16, 0))
+        self.settings_frame = ttk.Frame(outer)
+        self.settings_frame.columnconfigure(0, weight=1)
+        sf = self.settings_frame
+
+        ttk.Label(sf, text=T["source"], style="Caption.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(10, 4))
         sources = [T["default_source"]] + self.engine.output_devices()
-        self.source_var = tk.StringVar(
-            value=self.settings.get("source") or T["default_source"]
-        )
+        self.source_var = tk.StringVar(value=s.get("source") or T["default_source"])
         if self.source_var.get() not in sources:
             self.source_var.set(T["default_source"])
-        ttk.Combobox(
-            f, textvariable=self.source_var, values=sources, state="readonly", width=34
-        ).grid(row=1, column=1, columnspan=2, sticky="ew", padx=(8, 0))
+        ttk.Combobox(sf, textvariable=self.source_var, values=sources,
+                     state="readonly").grid(row=1, column=0, columnspan=2, sticky="ew")
 
-        ttk.Label(f, text=T["latency"]).grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Label(sf, text=T["latency"], style="Caption.TLabel").grid(
+            row=2, column=0, sticky="w", pady=(10, 4))
+        ttk.Label(sf, text=T["step"], style="Caption.TLabel").grid(
+            row=2, column=1, sticky="w", pady=(10, 4), padx=(12, 0))
         self.latency_labels = []
         for ms in LATENCIES:
             key = "latency_low" if ms == LATENCIES[0] else (
-                "latency_safe" if ms == LATENCIES[-1] else "latency_fmt"
-            )
+                "latency_safe" if ms == LATENCIES[-1] else "latency_fmt")
             self.latency_labels.append(T[key].format(ms))
-        saved = self.settings.get("latency", 500)
+        saved = s.get("latency", 500)
         idx = LATENCIES.index(saved) if saved in LATENCIES else 1
         self.latency_var = tk.StringVar(value=self.latency_labels[idx])
-        ttk.Combobox(
-            f, textvariable=self.latency_var, values=self.latency_labels,
-            state="readonly", width=34,
-        ).grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0))
+        ttk.Combobox(sf, textvariable=self.latency_var, values=self.latency_labels,
+                     state="readonly").grid(row=3, column=0, sticky="ew")
+        self.step_var = tk.StringVar(value=str(s.get("volume_step", 5)))
+        step_box = ttk.Combobox(sf, textvariable=self.step_var,
+                                values=[str(x) for x in STEPS], state="readonly",
+                                width=5)
+        step_box.grid(row=3, column=1, sticky="w", padx=(12, 0))
+        step_box.bind("<<ComboboxSelected>>", lambda _e: self._save())
 
-        ttk.Label(f, text=T["volume"]).grid(row=3, column=0, sticky="w", pady=4)
-        self.volume_var = tk.DoubleVar(value=self.settings.get("volume", 10))
-        vol_row = ttk.Frame(f)
-        vol_row.grid(row=3, column=1, columnspan=2, sticky="ew", padx=(8, 0))
-        vol_row.columnconfigure(0, weight=1)
-        ttk.Scale(
-            vol_row, from_=0, to=100, variable=self.volume_var,
-            command=self._on_volume_slider,
-        ).grid(row=0, column=0, sticky="ew")
-        self.volume_label = ttk.Label(vol_row, width=5, anchor="e")
-        self.volume_label.grid(row=0, column=1)
-        self._show_volume()
-
-        self.play_button = ttk.Button(f, text=T["play"], command=self.toggle)
-        self.play_button.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 4))
-        self.status = ttk.Label(f, wraplength=400, foreground="#555")
-        self.status.grid(row=5, column=0, columnspan=3, sticky="w")
-
-        opts = ttk.LabelFrame(f, text=T["options"], padding=(10, 6))
-        opts.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(12, 0))
-        s = self.settings
         self.autoplay_var = tk.BooleanVar(value=s.get("autoplay", False))
         self.mute_pc_var = tk.BooleanVar(value=s.get("mute_pc", True))
         self.keys_var = tk.BooleanVar(value=s.get("volume_keys", True))
@@ -335,30 +464,21 @@ class App:
         except Exception:
             on_boot = False
         self.autostart_var = tk.BooleanVar(value=on_boot)
-        rows = [
+        switches = [
             (T["mute_pc"], self.mute_pc_var, self._on_mute_option),
             (T["keys"], self.keys_var, self._on_keys_option),
             (T["ctrl_alt"], self.ctrl_alt_var, self._on_keys_option),
             (T["autoplay"], self.autoplay_var, self._save),
             (T["autostart"], self.autostart_var, self._on_autostart),
         ]
-        for i, (text, var, cmd) in enumerate(rows):
-            ttk.Checkbutton(opts, text=text, variable=var, command=cmd).grid(
-                row=i, column=0, columnspan=2, sticky="w"
-            )
-        ttk.Label(opts, text=T["step"]).grid(row=len(rows), column=0, sticky="w",
-                                             pady=(4, 0))
-        self.step_var = tk.StringVar(value=str(s.get("volume_step", 5)))
-        step_box = ttk.Combobox(
-            opts, textvariable=self.step_var, values=[str(x) for x in STEPS],
-            state="readonly", width=4,
-        )
-        step_box.grid(row=len(rows), column=1, sticky="w", padx=(8, 0), pady=(4, 0))
-        step_box.bind("<<ComboboxSelected>>", lambda _e: self._save())
+        for i, (text, var, cmd) in enumerate(switches):
+            ttk.Checkbutton(sf, text=text, variable=var, command=cmd,
+                            style="Switch.TCheckbutton").grid(
+                row=4 + i, column=0, columnspan=2, sticky="w",
+                pady=(12 if i == 0 else 4, 0))
+        ttk.Label(sf, text=f"Ondina {__version__}", style="Caption.TLabel").grid(
+            row=10, column=0, columnspan=2, sticky="e", pady=(12, 0))
 
-        ttk.Label(f, text=f"Ondina {__version__}", foreground="#999").grid(
-            row=7, column=0, columnspan=3, sticky="e", pady=(6, 0)
-        )
         self._icon_photo = None
         try:
             from PIL import ImageTk
@@ -367,9 +487,56 @@ class App:
             self.root.iconphoto(True, self._icon_photo)
         except Exception:
             pass
+        self._paint_dot()
+
+    def _play_label(self, active: bool) -> str:
+        return f"■   {T['stop']}" if active else f"▶   {T['play']}"
+
+    def _settings_label(self) -> str:
+        arrow = "▴" if self.settings_open else "▾"
+        return f"{T['settings']}  {arrow}"
+
+    def _toggle_settings(self) -> None:
+        self.settings_open = not self.settings_open
+        if self.settings_open:
+            self.settings_frame.grid(row=6, column=0, sticky="ew")
+        else:
+            self.settings_frame.grid_forget()
+        self.settings_button.configure(text=self._settings_label())
+
+    def _paint_dot(self) -> None:
+        p = PALETTE[getattr(self, "theme", "light")]
+        state = self.engine.state if hasattr(self, "engine") else "idle"
+        color = {"playing": p["ok"], "connecting": p["warn"],
+                 "waiting": p["warn"]}.get(state, p["muted"])
+        if self._last_error and state == "idle":
+            color = p["err"]
+        self.dot.configure(bg=ttk.Style().lookup("TFrame", "background") or p["bg"])
+        self.dot.delete("all")
+        self.dot.create_oval(1, 1, 9, 9, fill=color, outline=color)
+
+    def _on_receiver(self) -> None:
+        self._save()
+        if self.engine.active:
+            self.start()
 
     def _set_status(self, text: str) -> None:
         self.status.configure(text=text)
+        self._paint_dot()
+
+    def _watch_theme(self) -> None:
+        """Follow Windows light/dark mode while running."""
+        import threading
+
+        def listen():
+            try:
+                import darkdetect
+
+                darkdetect.listener(lambda t: self.events.put(("theme", t)))
+            except Exception:
+                pass
+
+        threading.Thread(target=listen, name="theme", daemon=True).start()
 
     def _show_volume(self) -> None:
         if self._unmuted_volume is not None:
@@ -553,7 +720,11 @@ class App:
             self.root.after(50, self._poll)
 
     def _handle(self, ev: str, data) -> None:
-        if ev == "key":
+        if ev == "theme":
+            theme = "dark" if str(data).lower() == "dark" else "light"
+            if theme != self.theme:
+                self._apply_theme(theme)
+        elif ev == "key":
             if self.playing:
                 self.on_key(data)
         elif ev == "receivers":
@@ -577,7 +748,7 @@ class App:
             state = data["state"]
             name = data["receiver"]
             self.playing = state == "playing"
-            self.play_button.configure(text=T["play"] if state == "idle" else T["stop"])
+            self.play_button.configure(text=self._play_label(state != "idle"))
             if state == "connecting":
                 self._set_status(T["connecting"].format(name))
             elif state == "waiting":
