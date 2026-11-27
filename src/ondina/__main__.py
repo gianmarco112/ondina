@@ -226,6 +226,8 @@ def main(argv=None) -> int:
     s.add_argument("--host", help="ask one IP directly instead of multicast")
 
     sub.add_parser("sources", help="list output devices that can be captured")
+    g = sub.add_parser("gui", help="open the window and the tray icon")
+    g.add_argument("--hidden", action="store_true", help="start in the tray only")
 
     helps = {
         "play": "stream system audio to a receiver",
@@ -261,6 +263,10 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "sources":
             code = cmd_sources(args)
+        elif args.cmd == "gui":
+            from .gui import main as gui_main
+
+            code = gui_main(["--hidden"] if args.hidden else [])
         else:
             fn = {"list": cmd_list, "play": cmd_play, "latency-test": cmd_latency_test}
             code = asyncio.run(fn[args.cmd](args))

@@ -47,7 +47,29 @@ def _install_hooks() -> None:
             self.latency = _latency_frames
 
     StreamContext.reset = reset
+
+    # 3. Remember the RTSP connection, so we can notice when the receiver closes
+    #    the session (for example because another sender took the speaker).
+    #    pyatv keeps sending audio in that case and only fails at TEARDOWN.
+    original_setup = _raop.RaopPlaybackManager.setup
+
+    async def setup(self, *args, **kwargs):
+        result = await original_setup(self, *args, **kwargs)
+        global _rtsp_connection
+        _rtsp_connection = getattr(self, "_connection", None)
+        return result
+
+    _raop.RaopPlaybackManager.setup = setup
     _raop._ondina_hooked = True
+
+
+_rtsp_connection = None
+
+
+def receiver_connected() -> bool:
+    """False once the receiver has closed the current RTSP session."""
+    conn = _rtsp_connection
+    return conn is None or getattr(conn, "transport", None) is not None
 
 
 def set_receiver_latency(ms: int, sample_rate: int = 44100) -> None:
@@ -108,6 +130,8 @@ class RaopSession:
         return self.atv.audio.volume
 
     def close(self) -> None:
+        global _rtsp_connection
+        _rtsp_connection = None
         if self.atv:
             self.atv.close()
             self.atv = None

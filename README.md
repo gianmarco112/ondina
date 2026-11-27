@@ -44,6 +44,27 @@ python -m venv .venv
 
 ## Use
 
+### Window and tray icon
+
+```powershell
+ondina-gui              # window + icon next to the clock
+ondina-gui --hidden     # icon only (good for starting with Windows)
+```
+
+Pick the speaker, the delay and the volume, then press **Play**. Closing the window
+keeps Ondina running next to the clock. Its icon turns teal while playing; click it to
+open the window again, or right-click it to play/stop, switch speaker, change the volume
+or quit. Ondina remembers your choices in `%APPDATA%\Ondina\settings.json`, and can
+start playing as soon as it opens.
+
+To start Ondina with Windows, put a shortcut to `ondina-gui.exe --hidden` (in
+`.venv\Scripts`) in the folder that opens with `Win+R` → `shell:startup`.
+
+If the speaker closes the session (another app such as TuneBlade, or an iPhone, started
+using it), Ondina stops and says so.
+
+### Command line
+
 ```powershell
 ondina list                        # AirPlay receivers on the network
 ondina sources                     # output devices that can be captured
@@ -114,7 +135,7 @@ add a matching audio delay in the video player.
 
 ## Limitations and roadmap
 
-* Command line only; a tray app is planned.
+* No installer yet: install with pip (see above).
 * One receiver at a time (multi-room needs synchronised timing across receivers).
 * No ALAC compression: audio is sent as uncompressed PCM (about 1.4 Mbit/s), which is
   fine on a home LAN.
@@ -133,6 +154,8 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 | srptools (via pyatv) | BSD-3-Clause |
 | zeroconf (via pyatv) | LGPL-2.1, used as an unmodified library |
 | cryptography (via pyatv) | Apache-2.0 / BSD |
+| pystray | LGPL-3.0, used unmodified |
+| Pillow | MIT-CMU (HPND) |
 | certifi (via requests) | MPL-2.0, unmodified |
 | everything else pulled in | MIT, BSD, Apache-2.0 or PSF |
 
@@ -141,4 +164,5 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 Ondina manda l'audio del PC Windows a un altoparlante AirPlay (HomePod, Sonos…) in
 tempo reale, con il volume regolabile da tastiera (`+` / `-`). È scritto da zero e
 non contiene codice di altri programmi. Avvio rapido:
-`ondina list`, poi `ondina play "Camera Da Letto" --latency 500`.
+`ondina-gui` apre la finestra e mette l'icona vicino all'orologio;
+da riga di comando: `ondina list`, poi `ondina play "Camera Da Letto" --latency 500`.
