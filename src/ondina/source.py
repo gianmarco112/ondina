@@ -8,6 +8,8 @@ the limit it drops the oldest audio. Both keep the added latency bounded.
 
 from __future__ import annotations
 
+import array
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -93,10 +95,14 @@ class LiveSource(AudioSource):
                 return b"\x00" * need
             self._primed = True
             if level >= need:
-                out = bytes(self._buf[:need])
+                out = array.array("h", self._buf[:need])
                 del self._buf[:need]
                 self.stats.sent_frames += nframes
-                return out
+                # Raw PCM on the wire is big-endian (L16); capture is little-endian.
+                # pyatv's own sources swap in the same way (_to_audio_samples).
+                if sys.byteorder == "little":
+                    out.byteswap()
+                return out.tobytes()
             # Never return b"" here: pyatv treats that as end of stream.
             self.stats.underruns += 1
             self._primed = False
