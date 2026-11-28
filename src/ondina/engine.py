@@ -95,6 +95,13 @@ class Settings:
     volume: float = 10.0
     source: Source = field(default_factory=Source)
     credentials: dict = field(default_factory=dict)  # receiver name -> creds
+    gaming: bool = False  # lowest delay: small buffers everywhere
+
+
+# Gaming mode: capture every 5 ms and keep only 5 ms queued on the PC (normal
+# mode: 10 ms and 20 ms). The receiver buffer comes from Settings.latency_ms.
+CAPTURE_MS = {False: 10, True: 5}
+PC_BUFFER_MS = {False: (20, 80), True: (5, 25)}  # (target, max)
 
 
 class Engine:
@@ -199,7 +206,9 @@ class Engine:
             src.write(pcm)
 
     def _ensure_capture(self, spec: Source) -> None:
-        if self._capture is not None and self._capture_spec == spec:
+        period = CAPTURE_MS[self.settings.gaming]
+        if (self._capture is not None and self._capture_spec == spec
+                and self._capture.period_ms == period):
             return
         self._stop_capture()
         pid = 0
@@ -210,7 +219,8 @@ class Engine:
             if not pid:
                 raise LookupError(f"{spec.process_name} is not running")
         cap = LoopbackCapture(
-            self._on_pcm, device=spec.device, sample_rate=SAMPLE_RATE, process_id=pid
+            self._on_pcm, device=spec.device, sample_rate=SAMPLE_RATE, process_id=pid,
+            period_ms=period,
         )
         cap.start()
         self._capture, self._capture_spec = cap, spec
@@ -275,6 +285,9 @@ class Engine:
         self._started_at = time.monotonic()
         set_receiver_latency(settings.latency_ms, SAMPLE_RATE)
         self._ensure_capture(settings.source)
+        from .winsys import high_res_timer
+
+        high_res_timer(settings.gaming)
         for name in settings.receivers:
             link = Link(name)
             self._links[name] = link
@@ -358,7 +371,8 @@ class Engine:
     async def _run(self, link: Link) -> Optional[str]:
         """Stream until stopped or the connection ends; return why it ended."""
         session = link.session
-        src = LiveSource(SAMPLE_RATE, 2, target_ms=20, max_ms=80)
+        target, most = PC_BUFFER_MS[self.settings.gaming]
+        src = LiveSource(SAMPLE_RATE, 2, target_ms=target, max_ms=most)
         link.source = src
         with self._lock:
             self._feeds.append(src)
@@ -424,7 +438,8 @@ class Engine:
             q_dict = q.as_dict()
         self._notify("quality", (link.name, q_dict))
         current = self.settings.latency_ms
-        if 0 <= q.bars <= 1 and q.suggested_ms > current:
+        too_short = q.suggested_ms > current and not self.settings.gaming
+        if 0 <= q.bars <= 1 and (too_short or self.settings.gaming):
             link.weak_for += 1
         else:
             link.weak_for = 0
@@ -482,6 +497,9 @@ class Engine:
                 link.task.cancel()
         self._publish_state()
         self._maybe_stop_capture()
+        from .winsys import high_res_timer
+
+        high_res_timer(False)
 
     async def _shutdown(self) -> None:
         self.auto_connect = False

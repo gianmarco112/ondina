@@ -325,3 +325,28 @@ def press_media_key(command: str) -> bool:
     user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0)
     user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
     return True
+
+
+# --------------------------------------------------------------------------
+# Timer resolution (gaming mode)
+# --------------------------------------------------------------------------
+
+_timer_1ms = False
+
+
+def high_res_timer(on: bool) -> None:
+    """Ask Windows for 1 ms timer ticks (default ~15.6 ms) while gaming mode runs.
+
+    The sender wakes up every 8 ms to send a packet; with coarse ticks it
+    sleeps too long and then sends in bursts, which a small buffer cannot
+    hide. timeBeginPeriod is reference-counted per process and undone on exit.
+    """
+    global _timer_1ms
+    if on == _timer_1ms:
+        return
+    try:
+        winmm = ctypes.windll.winmm
+        (winmm.timeBeginPeriod if on else winmm.timeEndPeriod)(1)
+        _timer_1ms = on
+    except (AttributeError, OSError):
+        pass

@@ -50,8 +50,9 @@ class FakeSession:
 
 
 class FakeCapture:
-    def __init__(self, on_pcm, **_kw):
+    def __init__(self, on_pcm, period_ms=10, **_kw):
         self.on_pcm = on_pcm
+        self.period_ms = period_ms
 
     def start(self):
         pass
@@ -66,6 +67,9 @@ QUIET = bytes(len(LOUD))
 
 @pytest.fixture
 def engine(monkeypatch):
+    from ondina import quality
+
+    quality._monitors.clear()  # the real session clears its counters on close
     FakeSession.instances.clear()
     FakeSession.refuse.clear()
     FakeSession.unreachable.clear()
@@ -199,3 +203,37 @@ def test_weak_link_reports_bars_and_advises_longer_delay(engine, monkeypatch):
     assert qualities and qualities[-1][1]["bars"] == 0
     advice = [d for ev, d in engine.events if ev == "advice"]
     assert advice and advice[0][0] == "Bedroom" and advice[0][1] >= 1000
+
+
+def test_gaming_mode_uses_small_buffers_and_fast_capture(engine):
+    s = settings("Bedroom")
+    s.gaming, s.latency_ms = True, 100
+    engine.play(s).result(5)
+    assert wait_for(lambda: engine.state == "playing" and engine._feeds)
+    assert engine._capture.period_ms == 5
+    src = engine._feeds[0]
+    assert src._target == int(44100 * 5 / 1000) * 4
+    engine.stop().result(5)
+    engine.play(settings("Bedroom")).result(5)  # back to normal mode
+    assert wait_for(lambda: engine.state == "playing")
+    assert engine._capture.period_ms == 10
+
+
+def test_gaming_mode_warns_only_on_weak_link(engine, monkeypatch):
+    from ondina import quality
+
+    monkeypatch.setattr(eng, "ADVICE_AFTER_S", 2)
+    s = settings("Bedroom")
+    s.gaming, s.latency_ms = True, 100
+    engine.play(s).result(5)
+    assert wait_for(lambda: engine.state == "playing")
+    mon = quality.monitor("10.0.0.1")
+    for _ in range(30):  # healthy link: fast answers, no loss
+        mon.add_rtt(5)
+        time.sleep(0.1)
+    assert not [d for ev, d in engine.events if ev == "advice"]
+    for _ in range(40):  # now it degrades
+        mon.add_lost(3)
+        mon.add_rtt(150)
+        time.sleep(0.1)
+    assert [d for ev, d in engine.events if ev == "advice"]

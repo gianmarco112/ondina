@@ -30,6 +30,8 @@ from .widgets import (
 LATENCIES = [250, 500, 1000, 1500]
 STEPS = [2, 4, 5, 10]
 RELEASE_MINUTES = [0, 2, 5, 10, 30]
+GAMING_LATENCIES = [50, 100, 150]  # experimental: below AirPlay's usual 250 ms
+GAMING_PC_MS = 15  # capture 5 ms + PC buffer about 10 ms in gaming mode
 PC_PART_MS = 45  # capture + jitter buffer, measured; added to calibration
 RENDER_MS = 70  # HomePod output delay it reports (arrivalToRenderLatencyMs)
 
@@ -221,12 +223,21 @@ class App:
         self.volume_label.grid(row=0, column=2, padx=(8, 0))
         self._show_volume()
 
+        game = ttk.Frame(outer)
+        game.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        self.gaming_var = tk.BooleanVar(value=self.settings.get("gaming", False))
+        ttk.Checkbutton(game, text=T["gaming"], variable=self.gaming_var,
+                        command=self._on_gaming, style="Switch.TCheckbutton").grid(
+            row=0, column=0, sticky="w")
+        self.gaming_hint = ttk.Label(game, style="Caption.TLabel", wraplength=340)
+        self.gaming_hint.grid(row=1, column=0, sticky="w", padx=(46, 0))
+
         # Settings, folded away by default.
         self.settings_open = False
         self.settings_button = ttk.Button(
             outer, text=self._settings_label(), style="Link.TButton",
             command=self._toggle_settings)
-        self.settings_button.grid(row=5, column=0, sticky="w", pady=(16, 0))
+        self.settings_button.grid(row=6, column=0, sticky="w", pady=(16, 0))
         self.settings_frame = ttk.Frame(outer)
         self.settings_frame.columnconfigure(0, weight=1)
         self._build_settings(self.settings_frame)
@@ -240,6 +251,7 @@ class App:
         except Exception:
             pass
         self._paint_dot()
+        self._show_gaming_hint()
 
     def _build_settings(self, sf: ttk.Frame) -> None:
         s = self.settings
@@ -301,6 +313,17 @@ class App:
                                 width=5)
         step_box.grid(row=row, column=1, sticky="w", padx=(12, 0))
         step_box.bind("<<ComboboxSelected>>", lambda _e: self._save())
+        row += 1
+        caption(T["gaming_latency"])
+        row += 1
+        self.gaming_labels = [f"{ms} ms" for ms in GAMING_LATENCIES]
+        g_saved = s.get("gaming_latency", 100)
+        g_idx = GAMING_LATENCIES.index(g_saved) if g_saved in GAMING_LATENCIES else 1
+        self.gaming_latency_var = tk.StringVar(value=self.gaming_labels[g_idx])
+        g_box = ttk.Combobox(sf, textvariable=self.gaming_latency_var,
+                             values=self.gaming_labels, state="readonly", width=10)
+        g_box.grid(row=row, column=0, sticky="w")
+        g_box.bind("<<ComboboxSelected>>", lambda _e: self._on_gaming())
         row += 1
         buttons = ttk.Frame(sf)
         buttons.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -425,6 +448,9 @@ class App:
         tip.text = self._quality_text(q)
 
     def _apply_advice(self) -> None:
+        if self.gaming_var.get():
+            self.gaming_var.set(False)
+            self._show_gaming_hint()
         if self._advice_ms:
             self._set_latency(self._advice_ms)
         self._advice_ms = None
@@ -534,7 +560,7 @@ class App:
     def _toggle_settings(self) -> None:
         self.settings_open = not self.settings_open
         if self.settings_open:
-            self.settings_frame.grid(row=6, column=0, sticky="ew")
+            self.settings_frame.grid(row=7, column=0, sticky="ew")
         else:
             self.settings_frame.grid_forget()
         self.settings_button.configure(text=self._settings_label())
@@ -577,6 +603,29 @@ class App:
         except ValueError:
             return 500
 
+    def _gaming_latency_ms(self) -> int:
+        try:
+            return GAMING_LATENCIES[self.gaming_labels.index(self.gaming_latency_var.get())]
+        except (ValueError, AttributeError):
+            return 100
+
+    def _show_gaming_hint(self) -> None:
+        total = (GAMING_PC_MS + self._gaming_latency_ms() + RENDER_MS) / 1000
+        self.gaming_hint.configure(
+            text=T["gaming_hint"].format(seconds(total)) if self.gaming_var.get() else "")
+
+    def _on_gaming(self) -> None:
+        self._show_gaming_hint()
+        self._save()
+        self._sync_auto()
+        if self.engine.active:
+            self.start()  # buffers are fixed when a stream starts
+        self.icon.update_menu()
+
+    def toggle_gaming(self) -> None:
+        self.gaming_var.set(not self.gaming_var.get())
+        self._on_gaming()
+
     def _release_min(self) -> int:
         try:
             return RELEASE_MINUTES[self.release_labels.index(self.release_var.get())]
@@ -604,9 +653,11 @@ class App:
             self.selected - set(order))
 
     def _engine_settings(self) -> Settings:
+        gaming = self.gaming_var.get()
         return Settings(
             receivers=self._selected_names(),
-            latency_ms=self._latency_ms(),
+            latency_ms=self._gaming_latency_ms() if gaming else self._latency_ms(),
+            gaming=gaming,
             volume=round(self.volume_var.get()),
             source=self._source(),
             credentials=dict(self.settings.get("credentials", {})),
@@ -629,6 +680,8 @@ class App:
             volume_step=self._step(),
             remote=self.remote_var.get(),
             nowplaying=self.nowplaying_var.get(),
+            gaming=self.gaming_var.get(),
+            gaming_latency=self._gaming_latency_ms(),
         )
         if self.pc_mute.active:
             self.settings["muted_device_id"] = self.pc_mute.device_id
@@ -958,9 +1011,14 @@ class App:
         elif ev == "advice":
             name, ms, _q = data
             self._advice_ms = ms
-            msg = T["advice"].format(name, ms)
+            if self.gaming_var.get():
+                msg = T["gaming_weak"].format(name)
+                label = T["gaming_off"]
+            else:
+                msg = T["advice"].format(name, ms)
+                label = T["use_ms"].format(ms)
             self._set_status(msg)
-            self.advice_button.configure(text=T["use_ms"].format(ms))
+            self.advice_button.configure(text=label)
             self.advice_button.grid(row=1, column=1, sticky="w", pady=(2, 0))
             if not self.root.winfo_viewable():
                 try:
@@ -1031,6 +1089,9 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(play_text, lambda: self._later(self.toggle)),
             pystray.MenuItem(T["choose"], pystray.Menu(speaker_items)),
+            pystray.MenuItem(T["gaming"].split("  ")[-1],
+                             lambda: self._later(self.toggle_gaming),
+                             checked=lambda _item: self.gaming_var.get()),
             pystray.MenuItem(
                 T["vol_up"], lambda: self._later(self.nudge_volume, self._step())),
             pystray.MenuItem(

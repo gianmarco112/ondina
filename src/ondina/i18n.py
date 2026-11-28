@@ -37,6 +37,12 @@ _TEXT = {
         "remote": "Speaker controls (tap to pause, next track)",
         "nowplaying": "Show the song title on the speakers",
         "autostart": "Start with Windows",
+        "gaming": "🎮  Gaming mode",
+        "gaming_hint": "Lowest delay (≈ {} s). Experimental: needs a strong network.",
+        "gaming_latency": "Speaker buffer in gaming mode",
+        "gaming_weak": "The connection with {} is not steady enough for gaming mode: "
+        "you may hear dropouts.",
+        "gaming_off": "Turn gaming mode off",
         "linktest": "Test the connection…",
         "lt_title": "Connection test",
         "lt_intro": "Checks the network path to the selected speakers: 20 pings and "
@@ -143,6 +149,12 @@ _TEXT = {
         "remote": "Comandi dall'altoparlante (tocco per pausa, brano successivo)",
         "nowplaying": "Mostra il titolo del brano sugli altoparlanti",
         "autostart": "Avvia con Windows",
+        "gaming": "🎮  Modalità gioco",
+        "gaming_hint": "Ritardo minimo (≈ {} s). Sperimentale: serve una rete stabile.",
+        "gaming_latency": "Buffer dell'altoparlante in modalità gioco",
+        "gaming_weak": "La connessione con {} non è abbastanza stabile per la modalità "
+        "gioco: potresti sentire delle interruzioni.",
+        "gaming_off": "Disattiva la modalità gioco",
         "linktest": "Test della connessione…",
         "lt_title": "Test della connessione",
         "lt_intro": "Controlla la rete verso gli altoparlanti selezionati: 20 ping e "

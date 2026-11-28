@@ -108,6 +108,21 @@ def _install_hooks() -> None:
         return result
 
     _rtsp.RtspSession.feedback = feedback
+
+    # 6. Low-latency (gaming) mode: pyatv tells AirPlay 2 receivers that the
+    #    smallest buffer it will use is 11025 frames (250 ms). Announce our
+    #    own buffer instead, so a receiver may accept less.
+    original_rtsp_setup = _rtsp.RtspSession.setup
+
+    async def rtsp_setup(self, headers=None, body=None):
+        if (_latency_frames is not None and isinstance(body, dict)
+                and isinstance(body.get("streams"), list)):
+            for stream in body["streams"]:
+                if "latencyMin" in stream:
+                    stream["latencyMin"] = min(stream["latencyMin"], _latency_frames)
+        return await original_rtsp_setup(self, headers=headers, body=body)
+
+    _rtsp.RtspSession.setup = rtsp_setup
     _raop._ondina_hooked = True
 
 
