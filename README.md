@@ -193,6 +193,34 @@ Windows media session). These still need a real try:
   have no screen. Sending a video *URL* to an Apple TV would be a separate feature, and
   it depends on the Apple TV accepting the sender.
 
+### Fixes needed
+
+* **Single instance.** Opening Ondina twice (for example start with Windows plus a
+  click) gives two tray icons and two keyboard hooks fighting over the volume keys.
+  A second launch should just bring the first window forward.
+* **PC mute with single-app capture.** When only one app is captured, Ondina still
+  mutes the whole PC, so notifications that should stay on the PC go silent too. It
+  should mute only that app's audio session.
+* **False auto-connect.** A notification sound longer than 0.4 s can trigger
+  "Connect when the PC plays sound". Needs a higher threshold or longer hold, and a
+  list of apps to ignore.
+* **Tall settings panel.** With settings open the window is over 1000 px high and does
+  not fit small screens. Needs scrolling or tabs.
+* **No log file.** Nothing to look at when something fails on another PC. Add a log in
+  `%APPDATA%\Ondina` and an "Open log" button.
+* **Unsigned exe.** Windows SmartScreen warns "unknown app" on first run. Options: a
+  code-signing certificate, or SignPath Foundation's free signing for open-source
+  projects. Until then the README should explain *More info → Run anyway*.
+
+### Planned
+
+* Volume per speaker in multi-room.
+* Delay offset per speaker, to line up different makes.
+* Delay measurement that suggests the best setting instead of only showing a number.
+* Update check against GitHub Releases.
+* Keyboard shortcut to switch speakers.
+* ALAC compression for weak Wi-Fi.
+
 ## Licences
 
 Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
