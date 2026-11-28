@@ -37,6 +37,35 @@ _TEXT = {
         "remote": "Speaker controls (tap to pause, next track)",
         "nowplaying": "Show the song title on the speakers",
         "autostart": "Start with Windows",
+        "linktest": "Test the connection…",
+        "lt_title": "Connection test",
+        "lt_intro": "Checks the network path to the selected speakers: 20 pings and "
+        "10 connections each. It plays nothing.",
+        "lt_deep": "Also stream 15 s of silence (more precise; takes over the "
+        "speakers for those seconds)",
+        "lt_start": "Start test",
+        "lt_close": "Close",
+        "lt_running": "Testing {}…",
+        "lt_pc_eth": "PC: wired (Ethernet).",
+        "lt_pc_wifi": "PC: Wi-Fi \"{}\", signal {}%.",
+        "lt_pc_wifi_weak": " The PC's own Wi-Fi is weak: move closer to the router or "
+        "use a cable.",
+        "lt_detail": "Lost {} · response {} ms (worst {} ms)",
+        "lt_lost_none": "no packets lost",
+        "lt_lost_pct": "{}% packets lost",
+        "lt_suggest": "Suggested delay: {} ms",
+        "lt_use": "Use {} ms",
+        "lt_failed": "Test failed: {}",
+        "q_3": "Good connection",
+        "q_2": "Fair connection",
+        "q_1": "Weak connection",
+        "q_0": "Poor connection",
+        "q_-1": "No data yet",
+        "q_reason_loss": "the speaker is losing packets (weak Wi-Fi?)",
+        "q_reason_rtt": "the speaker answers slowly",
+        "q_reason_jitter": "response times jump around (busy or weak Wi-Fi)",
+        "advice": "Weak connection with {}: a delay of {} ms would avoid dropouts.",
+        "use_ms": "Use {} ms",
         "calibrate": "Measure the delay…",
         "searching": "Looking for speakers…",
         "none_found": "No speakers found. Check the network, then Refresh.",
@@ -114,6 +143,35 @@ _TEXT = {
         "remote": "Comandi dall'altoparlante (tocco per pausa, brano successivo)",
         "nowplaying": "Mostra il titolo del brano sugli altoparlanti",
         "autostart": "Avvia con Windows",
+        "linktest": "Test della connessione…",
+        "lt_title": "Test della connessione",
+        "lt_intro": "Controlla la rete verso gli altoparlanti selezionati: 20 ping e "
+        "10 connessioni ciascuno. Non riproduce nulla.",
+        "lt_deep": "Invia anche 15 s di silenzio (più preciso; occupa gli "
+        "altoparlanti per quei secondi)",
+        "lt_start": "Avvia il test",
+        "lt_close": "Chiudi",
+        "lt_running": "Provo {}…",
+        "lt_pc_eth": "PC: collegato via cavo (Ethernet).",
+        "lt_pc_wifi": "PC: Wi-Fi \"{}\", segnale {}%.",
+        "lt_pc_wifi_weak": " Il Wi-Fi del PC è debole: avvicinati al router o usa "
+        "un cavo.",
+        "lt_detail": "{} · risposta {} ms (peggiore {} ms)",
+        "lt_lost_none": "nessun pacchetto perso",
+        "lt_lost_pct": "{}% di pacchetti persi",
+        "lt_suggest": "Ritardo consigliato: {} ms",
+        "lt_use": "Usa {} ms",
+        "lt_failed": "Test non riuscito: {}",
+        "q_3": "Connessione buona",
+        "q_2": "Connessione discreta",
+        "q_1": "Connessione debole",
+        "q_0": "Connessione scarsa",
+        "q_-1": "Ancora nessun dato",
+        "q_reason_loss": "l'altoparlante perde pacchetti (Wi-Fi debole?)",
+        "q_reason_rtt": "l'altoparlante risponde lentamente",
+        "q_reason_jitter": "i tempi di risposta variano molto (Wi-Fi debole o occupato)",
+        "advice": "Connessione debole con {}: un ritardo di {} ms eviterebbe le interruzioni.",
+        "use_ms": "Usa {} ms",
         "calibrate": "Misura il ritardo…",
         "searching": "Cerco gli altoparlanti…",
         "none_found": "Nessun altoparlante trovato. Controlla la rete e premi Aggiorna.",
@@ -183,4 +241,9 @@ T = _TEXT[LANG]
 
 def seconds(value: float) -> str:
     text = f"{value:.2f}"
+    return text.replace(".", ",") if LANG == "it" else text
+
+
+def decimal(value: float, digits: int = 1) -> str:
+    text = f"{value:.{digits}f}"
     return text.replace(".", ",") if LANG == "it" else text

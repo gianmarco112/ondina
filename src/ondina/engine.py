@@ -31,6 +31,9 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from pyatv.support.rtsp import FRAMES_PER_PACKET
+
+from . import quality
 from .capture import LoopbackCapture, list_output_devices
 from .source import LiveSource
 from .streamer import (
@@ -49,6 +52,7 @@ SAMPLE_RATE = 44100
 RETRY_DELAYS = [2, 5, 10, 20, 30]  # seconds; the last one repeats
 SOUND_THRESHOLD = 64  # int16 peak; anything quieter counts as silence
 SOUND_HOLD_S = 0.4  # sound must last this long to trigger auto-connect
+ADVICE_AFTER_S = 15  # weak link this long (s) before suggesting a longer delay
 
 # Events sent to notify(event, data):
 #   "receivers"    list of (name, address, model)
@@ -80,6 +84,8 @@ class Link:
     source: Optional[LiveSource] = None
     task: Optional[asyncio.Task] = None
     retry_in: int = 0
+    weak_for: int = 0  # consecutive seconds of weak quality
+    advised: bool = False
 
 
 @dataclass
@@ -388,6 +394,9 @@ class Engine:
 
     async def _watch(self, link: Link) -> Optional[str]:
         src, session = link.source, link.session
+        started = time.monotonic()
+        link.weak_for = 0
+        link.advised = False
         while True:
             await asyncio.sleep(1.0)
             if not session.connected:
@@ -398,6 +407,64 @@ class Engine:
             self._notify(
                 "stats", {"pc_ms": 10 + buf_ms, "receiver_ms": self.settings.latency_ms}
             )
+            self._check_quality(link, started)
+
+    def _check_quality(self, link: Link, started: float) -> None:
+        """Publish the link's quality; advise a longer delay if it stays weak."""
+        session = link.session
+        if session is None:
+            return
+        span = min(time.monotonic() - started, quality.LinkMonitor.WINDOW_S)
+        packets = int(span * SAMPLE_RATE / FRAMES_PER_PACKET)
+        q = quality.monitor(session.address).snapshot(packets)
+        if src_stats := (link.source.stats if link.source else None):
+            q_dict = q.as_dict()
+            q_dict["underruns"] = src_stats.underruns
+        else:
+            q_dict = q.as_dict()
+        self._notify("quality", (link.name, q_dict))
+        current = self.settings.latency_ms
+        if 0 <= q.bars <= 1 and q.suggested_ms > current:
+            link.weak_for += 1
+        else:
+            link.weak_for = 0
+        # Weak for 15 s in a row: suggest once per connection.
+        if link.weak_for >= ADVICE_AFTER_S and not link.advised:
+            link.advised = True
+            self._notify("advice", (link.name, q.suggested_ms, q_dict))
+
+    # ---- connection test -------------------------------------------------------
+
+    def link_test(self, receivers: list[str], deep: bool) -> Future:
+        return self._submit(self._link_test(receivers, deep))
+
+    async def _link_test(self, receivers: list[str], deep: bool) -> None:
+        from . import linktest
+
+        results: dict = {"pc": await asyncio.to_thread(linktest.pc_connection),
+                         "speakers": {}, "deep": deep}
+        if deep:
+            await self._stop()  # the deep test needs the speakers to itself
+        for name in receivers:
+            self._notify("linktest_progress", name)
+            try:
+                conf = self._receivers.get(name) or await find_device(name)
+                port = next((s.port for s in conf.services
+                             if s.protocol.name == "RAOP"), 7000)
+                res = await asyncio.to_thread(
+                    linktest.quick_test, str(conf.address), port)
+                if deep:
+                    dq = await linktest.deep_test(
+                        conf, self.settings.credentials.get(name))
+                    res["deep"] = dq.as_dict()
+                    # Real traffic counts more than pings: keep the worse of the two.
+                    if 0 <= dq.bars < res["quality"]["bars"] or (
+                            dq.suggested_ms > res["quality"]["suggested_ms"]):
+                        res["quality"] = dq.as_dict()
+            except Exception as ex:
+                res = {"error": str(ex) or type(ex).__name__}
+            results["speakers"][name] = res
+        self._notify("linktest", results)
 
     async def _stop(self) -> None:
         links = list(self._links.values())

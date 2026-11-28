@@ -89,6 +89,31 @@ Options (in the window):
 | Measure the delay | Plays 5 short clicks on the first selected speaker and times them with a microphone placed next to it. |
 | Start with Windows | Adds Ondina (hidden, in the tray) to your Windows sign-in apps. |
 
+### Connection quality
+
+Next to each speaker, three bars show how well the network is doing while you stream
+(hover them for details): how many packets the speaker had to ask for again, and how
+fast it answers. If a link stays weak for 15 seconds, Ondina suggests a longer delay
+and offers a **Use N ms** button.
+
+**Settings → Test the connection** checks the selected speakers without playing
+anything: 20 pings and 10 connections each, plus how the PC itself is connected
+(cable, or Wi-Fi with its signal strength). It grades each link and suggests the
+shortest delay that should not drop out. The optional deep test streams 15 seconds of
+silence and counts real packet losses, which is more precise.
+
+The grades are rules of thumb for a home network:
+
+| | Good | Fair | Weak | Poor |
+| --- | --- | --- | --- | --- |
+| Packets asked again | ≤ 0.2 % | ≤ 1 % | ≤ 5 % | more |
+| Median response | ≤ 30 ms | ≤ 80 ms | ≤ 200 ms | more |
+| Spikes (90th percentile − median) | ≤ 60 ms | ≤ 150 ms | ≤ 300 ms | more |
+
+The suggested delay is at least three slowest round trips plus 100 ms (so a lost
+packet can be asked for and resent in time), and at least 500 / 1000 / 1500 ms with
+0.5 / 3 / 10 % loss.
+
 **Apple TV**: if a speaker asks for a PIN, Ondina offers to pair: the PIN appears on the
 TV, you type it in Ondina once, and the pairing is remembered.
 
@@ -180,7 +205,9 @@ Windows media session). These still need a real try:
 * the song title shown in the Home app;
 * Apple TV pairing;
 * the delay measurement with a microphone;
-* the installer built by GitHub Actions.
+* the installer built by GitHub Actions;
+* the live quality bars and the deep connection test (the quick test was run on a real
+  HomePod mini: 0 % loss, 4 ms median, 3 bars, 250 ms suggested).
 
 ## Limitations and roadmap
 

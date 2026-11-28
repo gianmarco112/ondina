@@ -121,3 +121,56 @@ class VolumeOverlay:
         if self._job:
             self.win.after_cancel(self._job)
         self._job = self.win.after(1500, self.win.withdraw)
+
+
+class SignalBars(tk.Canvas):
+    """Three bars like a phone's signal icon: -1 unknown, 0 poor ... 3 good."""
+
+    W, H = 22, 14
+
+    def __init__(self, master, theme: str) -> None:
+        super().__init__(master, width=self.W, height=self.H, highlightthickness=0, bd=0)
+        self.theme = theme
+        self.level = -1
+
+    def set(self, level: int, theme: str | None = None, bg: str | None = None) -> None:
+        self.level = level
+        if theme:
+            self.theme = theme
+        p = PALETTE[self.theme]
+        if bg:
+            self.configure(bg=bg)
+        color = {3: p["ok"], 2: p["ok"], 1: p["warn"], 0: p["err"]}.get(level)
+        self.delete("all")
+        for i in range(3):
+            x0 = 2 + i * 7
+            top = self.H - 4 - i * 4
+            lit = color is not None and (i < max(level, 1))
+            self.create_rectangle(x0, top, x0 + 4, self.H - 1,
+                                  fill=color if lit else p["track"], width=0)
+
+
+class Tooltip:
+    """Small text box shown while the pointer is over a widget."""
+
+    def __init__(self, widget: tk.Widget, text: str = "") -> None:
+        self.widget, self.text, self.tip = widget, text, None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+
+    def _show(self, _event=None) -> None:
+        if not self.text or self.tip is not None:
+            return
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        x = self.widget.winfo_rootx() + self.widget.winfo_width() + 6
+        y = self.widget.winfo_rooty() - 4
+        self.tip.geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, justify="left", bg="#2b2b2b", fg="#ffffff",
+                 padx=8, pady=5, font=("Segoe UI", 9)).pack()
+
+    def _hide(self, _event=None) -> None:
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None

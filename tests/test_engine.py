@@ -18,6 +18,7 @@ class FakeSession:
 
     def __init__(self, conf, credentials=None):
         self.conf, self.credentials = conf, credentials
+        self.address = str(conf.address)
         self.connected = True
         self.volumes, self.metadata = [], []
         FakeSession.instances.append(self)
@@ -181,3 +182,20 @@ def test_pairing_required_is_reported_and_credentials_used(engine):
     engine.play(s).result(5)
     assert wait_for(lambda: engine.state == "playing")
     assert FakeSession.instances[-1].credentials == "creds"
+
+
+def test_weak_link_reports_bars_and_advises_longer_delay(engine, monkeypatch):
+    from ondina import quality
+
+    monkeypatch.setattr(eng, "ADVICE_AFTER_S", 2)
+    engine.play(settings("Bedroom")).result(5)
+    assert wait_for(lambda: engine.state == "playing")
+    mon = quality.monitor("10.0.0.1")
+    for _ in range(40):  # the speaker keeps asking for lost packets
+        mon.add_lost(3)
+        mon.add_rtt(180)
+        time.sleep(0.1)
+    qualities = [d for ev, d in engine.events if ev == "quality" and d[0] == "Bedroom"]
+    assert qualities and qualities[-1][1]["bars"] == 0
+    advice = [d for ev, d in engine.events if ev == "advice"]
+    assert advice and advice[0][0] == "Bedroom" and advice[0][1] >= 1000

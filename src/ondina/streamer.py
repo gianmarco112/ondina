@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from random import randrange
 from typing import Optional
 
@@ -75,6 +76,38 @@ def _install_hooks() -> None:
         return result
 
     _raop.RaopPlaybackManager.setup = setup
+
+    # 5. Link quality: count the packets each speaker asks to have resent, and
+    #    time the periodic /feedback request (a round trip to the speaker).
+    from pyatv.protocols.raop import stream_client as _sc
+    from pyatv.support import rtsp as _rtsp
+
+    from . import quality
+
+    original_resend = _sc.ControlClient._retransmit_lost_packets
+
+    def resend(self, request, addr):
+        try:
+            quality.monitor(addr[0]).add_lost(int(request.lost_packets))
+        except Exception:  # statistics must never break streaming
+            pass
+        return original_resend(self, request, addr)
+
+    _sc.ControlClient._retransmit_lost_packets = resend
+
+    original_feedback = _rtsp.RtspSession.feedback
+
+    async def feedback(self, *args, **kwargs):
+        start = time.perf_counter()
+        result = await original_feedback(self, *args, **kwargs)
+        try:
+            quality.monitor(self.connection.remote_ip).add_rtt(
+                (time.perf_counter() - start) * 1000)
+        except Exception:
+            pass
+        return result
+
+    _rtsp.RtspSession.feedback = feedback
     _raop._ondina_hooked = True
 
 
@@ -196,7 +229,10 @@ class RaopSession:
         return self.atv.audio.volume
 
     def close(self) -> None:
+        from . import quality
+
         _managers.pop(self.address, None)
+        quality.forget(self.address)  # next connection starts fresh counters
         if self.atv:
             self.atv.close()
             self.atv = None

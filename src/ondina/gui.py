@@ -22,8 +22,10 @@ import pystray
 
 from . import __version__, winsys
 from .engine import Engine, Settings, Source
-from .i18n import T, seconds
-from .widgets import PALETTE, VolumeOverlay, make_icon, system_theme, title_bar
+from .i18n import T, decimal, seconds
+from .widgets import (
+    PALETTE, SignalBars, Tooltip, VolumeOverlay, make_icon, system_theme, title_bar,
+)
 
 LATENCIES = [250, 500, 1000, 1500]
 STEPS = [2, 4, 5, 10]
@@ -74,6 +76,10 @@ class App:
         self._remote = None
         self._remote_on = False
         self.theme = "light"
+        self.speaker_bars: dict[str, tuple[SignalBars, Tooltip]] = {}
+        self.quality: dict[str, dict] = {}
+        self._advice_ms = None
+        self._linktest_dialog = None
 
         # If Ondina crashed while it had muted the PC, put the sound back.
         stale = self.settings.pop("muted_device_id", None)
@@ -184,6 +190,8 @@ class App:
         self.dot.grid(row=0, column=0, padx=(1, 6))
         self.status = ttk.Label(status_row, style="Status.TLabel", wraplength=300)
         self.status.grid(row=0, column=1, sticky="w")
+        self.advice_button = ttk.Button(status_row, style="Link.TButton",
+                                        command=self._apply_advice)
         ttk.Button(head, text="⟳", width=3, command=self.refresh).grid(
             row=0, column=2, rowspan=2, sticky="e")
 
@@ -294,8 +302,12 @@ class App:
         step_box.grid(row=row, column=1, sticky="w", padx=(12, 0))
         step_box.bind("<<ComboboxSelected>>", lambda _e: self._save())
         row += 1
-        ttk.Button(sf, text=T["calibrate"], command=self.calibrate).grid(
-            row=row, column=0, sticky="w", pady=(8, 0))
+        buttons = ttk.Frame(sf)
+        buttons.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Button(buttons, text=T["linktest"], command=self.link_test).grid(
+            row=0, column=0, padx=(0, 8))
+        ttk.Button(buttons, text=T["calibrate"], command=self.calibrate).grid(
+            row=0, column=1)
         row += 1
 
         # -- Automatic
@@ -363,6 +375,8 @@ class App:
         for name in sorted(self.selected - set(names)):
             self.receivers.append((name, "", ""))
         self.speaker_vars = {}
+        self.speaker_bars = {}
+        self.speaker_frame.columnconfigure(0, weight=1)
         for i, (name, _addr, model) in enumerate(self.receivers):
             var = tk.BooleanVar(value=name in self.selected)
             self.speaker_vars[name] = var
@@ -371,6 +385,140 @@ class App:
                 self.speaker_frame, text=text, variable=var,
                 command=lambda n=name: self._on_speaker(n),
             ).grid(row=i, column=0, sticky="w", pady=1)
+            bars = SignalBars(self.speaker_frame, self.theme)
+            bars.grid(row=i, column=1, sticky="e", padx=(12, 2))
+            tip = Tooltip(bars)
+            self.speaker_bars[name] = (bars, tip)
+            self._show_quality(name)
+
+    # ---- link quality ----------------------------------------------------------
+
+    @staticmethod
+    def _quality_text(q: dict) -> str:
+        bars = q.get("bars", -1)
+        lines = [T[f"q_{bars}"]]
+        if bars >= 0:
+            loss = q.get("loss_pct")
+            if not loss:
+                lost = T["lt_lost_none"]
+            else:
+                lost = T["lt_lost_pct"].format(decimal(loss, 1))
+            rtt = q.get("rtt_ms")
+            worst = q.get("rtt_max_ms")
+            lines.append(T["lt_detail"].format(
+                lost, "-" if rtt is None else f"{rtt:.0f}",
+                "-" if worst is None else f"{worst:.0f}"))
+            reason = q.get("reason")
+            if reason in ("loss", "rtt", "jitter"):
+                lines.append(T[f"q_reason_{reason}"])
+            lines.append(T["lt_suggest"].format(q.get("suggested_ms", 250)))
+        return "\n".join(lines)
+
+    def _show_quality(self, name: str) -> None:
+        pair = self.speaker_bars.get(name)
+        if not pair:
+            return
+        bars, tip = pair
+        q = self.quality.get(name, {"bars": -1})
+        bg = ttk.Style().lookup("TFrame", "background") or PALETTE[self.theme]["bg"]
+        bars.set(q.get("bars", -1), self.theme, bg)
+        tip.text = self._quality_text(q)
+
+    def _apply_advice(self) -> None:
+        if self._advice_ms:
+            self._set_latency(self._advice_ms)
+        self._advice_ms = None
+        self.advice_button.grid_forget()
+
+    def _set_latency(self, ms: int) -> None:
+        if ms in LATENCIES:
+            self.latency_var.set(self.latency_labels[LATENCIES.index(ms)])
+            self._save()
+            self._sync_auto()
+            if self.engine.active:
+                self.start()  # the delay is fixed when a stream starts
+
+    def link_test(self) -> None:
+        names = self._selected_names() or [r[0] for r in self.receivers]
+        if not names:
+            self._set_status(T["pick_first"])
+            return
+        dlg = tk.Toplevel(self.root)
+        dlg.title(T["lt_title"])
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        title_bar(dlg, self.theme == "dark")
+        f = ttk.Frame(dlg, padding=18)
+        f.grid(sticky="nsew")
+        f.columnconfigure(0, weight=1)
+        ttk.Label(f, text=T["lt_intro"], wraplength=380, justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        deep_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text=T["lt_deep"], variable=deep_var,
+                        style="Switch.TCheckbutton").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        results = ttk.Frame(f)
+        results.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        results.columnconfigure(1, weight=1)
+        progress = ttk.Label(f, style="Caption.TLabel", wraplength=380)
+        progress.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        start_btn = ttk.Button(f, text=T["lt_start"], style="Accent.TButton")
+        start_btn.grid(row=4, column=1, sticky="e", pady=(14, 0))
+        ttk.Button(f, text=T["lt_close"], command=dlg.destroy).grid(
+            row=4, column=0, sticky="e", pady=(14, 0), padx=(0, 8))
+
+        def go():
+            start_btn.state(["disabled"])
+            for child in results.winfo_children():
+                child.destroy()
+            self.engine.link_test(names, deep_var.get())
+
+        start_btn.configure(command=go)
+        self._linktest_dialog = {"win": dlg, "results": results,
+                                 "progress": progress, "start": start_btn}
+
+    def _show_linktest(self, data: dict) -> None:
+        d = self._linktest_dialog
+        if not d or not d["win"].winfo_exists():
+            return
+        d["start"].state(["!disabled"])
+        pc = data.get("pc", {})
+        if pc.get("kind") == "wifi":
+            text = T["lt_pc_wifi"].format(pc.get("ssid", ""), pc.get("signal", 0))
+            if pc.get("signal", 100) < 50:
+                text += T["lt_pc_wifi_weak"]
+        else:
+            text = T["lt_pc_eth"]
+        d["progress"].configure(text=text)
+        worst_suggest = 250
+        bg = ttk.Style().lookup("TFrame", "background") or PALETTE[self.theme]["bg"]
+        row = 0
+        for name, res in data.get("speakers", {}).items():
+            pad = (8 if row else 0, 0)
+            bars = SignalBars(d["results"], self.theme)
+            bars.grid(row=row, column=0, sticky="w", padx=(0, 8), pady=pad)
+            ttk.Label(d["results"], text=name, style="Section.TLabel").grid(
+                row=row, column=1, sticky="w", pady=pad)
+            if "error" in res:
+                bars.set(-1, self.theme, bg)
+                body = T["lt_failed"].format(res["error"])
+            else:
+                q = res["quality"]
+                bars.set(q["bars"], self.theme, bg)
+                body = self._quality_text(q)
+                worst_suggest = max(worst_suggest, q.get("suggested_ms", 250))
+            ttk.Label(d["results"], text=body, style="Caption.TLabel",
+                      justify="left", wraplength=340).grid(
+                row=row + 1, column=1, sticky="w")
+            row += 2
+        if worst_suggest != self._latency_ms():
+            def use(ms=worst_suggest):
+                self._set_latency(ms)
+                d["win"].destroy()
+
+            ttk.Button(d["results"], text=T["lt_use"].format(worst_suggest),
+                       style="Accent.TButton", command=use).grid(
+                row=row, column=1, sticky="w", pady=(12, 0))
 
     def _set_status(self, text: str) -> None:
         self.status.configure(text=text)
@@ -761,6 +909,10 @@ class App:
         elif ev == "state":
             state = data["state"]
             self.link_states = data["receivers"]
+            for name in list(self.quality):
+                if name not in self.link_states:
+                    del self.quality[name]
+                    self._show_quality(name)
             names = ", ".join(data["receivers"]) or ", ".join(self._selected_names())
             self.playing = state == "playing"
             self.play_button.configure(text=self._play_label(state != "idle"))
@@ -799,6 +951,28 @@ class App:
             _save_settings(self.settings)
             self._set_status(T["paired"].format(name))
             self.start()
+        elif ev == "quality":
+            name, q = data
+            self.quality[name] = q
+            self._show_quality(name)
+        elif ev == "advice":
+            name, ms, _q = data
+            self._advice_ms = ms
+            msg = T["advice"].format(name, ms)
+            self._set_status(msg)
+            self.advice_button.configure(text=T["use_ms"].format(ms))
+            self.advice_button.grid(row=1, column=1, sticky="w", pady=(2, 0))
+            if not self.root.winfo_viewable():
+                try:
+                    self.icon.notify(msg, "Ondina")
+                except Exception:
+                    pass
+        elif ev == "linktest_progress":
+            d = self._linktest_dialog
+            if d and d["win"].winfo_exists():
+                d["progress"].configure(text=T["lt_running"].format(data))
+        elif ev == "linktest":
+            self._show_linktest(data)
         elif ev == "calibration":
             results = data["results"]
             if not results:
