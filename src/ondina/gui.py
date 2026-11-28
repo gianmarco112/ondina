@@ -1037,7 +1037,8 @@ class App:
                 messagebox.showwarning(T["cal_title"], T["cal_failed"],
                                        parent=self.root)
             else:
-                total = (statistics.median(results) + PC_PART_MS) / 1000
+                pc_ms = GAMING_PC_MS if self.gaming_var.get() else PC_PART_MS
+                total = (statistics.median(results) + pc_ms) / 1000
                 messagebox.showinfo(
                     T["cal_title"],
                     T["cal_result"].format(seconds(total), len(results)),

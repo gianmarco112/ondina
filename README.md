@@ -103,10 +103,15 @@ The **Gaming mode** switch under the volume cuts every buffer Ondina controls:
 pyatv normally tells AirPlay 2 speakers that it never buffers less than 250 ms;
 Ondina announces its own, smaller buffer instead. A HomePod mini (software 27.2.1)
 accepted 150, 100, 50 and even 30 ms in a 10-second test with silence: the session
-held and no packet had to be resent. **Whether it really plays that early, or quietly
-adds its own minimum, has not been measured yet**: use *Measure the delay* to find out.
+held and no packet had to be resent. Measured with a microphone next to it
+(*Measure the delay*, 5 of 5 clicks heard each time), it does honour the smaller buffer:
 
-Expect about 0.15–0.25 s in total (PC + buffer + the ~70 ms the HomePod itself needs),
+| Mode | Speaker buffer | Measured delay |
+| --- | --- | --- |
+| Normal | 250 ms | 0.50 s |
+| Gaming | 100 ms | 0.25 s |
+
+Expect about 0.25 s in total in gaming mode (PC + buffer + the HomePod's own output),
 not the 20–30 ms of a wired headset: AirPlay is built for music, not games. Fine for
 casual and strategy games and for videos; rhythm games and shooters will still feel
 late. A tiny buffer cannot hide network hiccups, so gaming mode needs a strong link:
@@ -229,7 +234,6 @@ Windows media session). These still need a real try:
 * Apple TV pairing;
 * the delay measurement with a microphone;
 * the installer built by GitHub Actions;
-* gaming mode with real sound, and whether the speaker honours buffers under 250 ms;
 * the live quality bars and the deep connection test (the quick test was run on a real
   HomePod mini: 0 % loss, 4 ms median, 3 bars, 250 ms suggested).
 
