@@ -36,7 +36,9 @@ class _LoopbackDevice(miniaudio.CaptureDevice):
     the loopback device type. Loopback is a WASAPI-only feature.
     """
 
-    def __init__(self, sample_rate, nchannels, period_ms, device_id) -> None:
+    def __init__(
+        self, sample_rate, nchannels, period_ms, device_id, process_id=0, exclude=False
+    ) -> None:
         miniaudio.AbstractDevice.__init__(self)
         self.format = miniaudio.SampleFormat.SIGNED16
         self.sample_width = 2
@@ -49,6 +51,11 @@ class _LoopbackDevice(miniaudio.CaptureDevice):
         cfg.capture.channels = nchannels
         cfg.capture.format = self.format.value
         cfg.capture.pDeviceID = device_id or ffi.NULL
+        if process_id:
+            # Process loopback (Windows 10 2004+): only this app and its child
+            # processes, or everything except it when exclude is set.
+            cfg.wasapi.loopbackProcessID = process_id
+            cfg.wasapi.loopbackProcessExclude = 1 if exclude else 0
         cfg.periodSizeInMilliseconds = period_ms
         cfg.pUserData = self._ffi_handle
         cfg.dataCallback = lib._internal_data_callback
@@ -78,9 +85,11 @@ class LoopbackCapture:
         sample_rate: int = 44100,
         channels: int = 2,
         period_ms: int = 10,
+        process_id: int = 0,
     ) -> None:
         self._on_pcm = on_pcm
         self._device_name = device
+        self.process_id = process_id
         self.sample_rate = sample_rate
         self.channels = channels
         self.period_ms = period_ms
@@ -89,9 +98,14 @@ class LoopbackCapture:
         self._dev: Optional[_LoopbackDevice] = None
 
     def start(self) -> None:
-        device_id, self.device_label = _find_output(self._device_name)
+        if self.process_id:
+            # Process loopback works on the default device only.
+            device_id, self.device_label = None, f"process {self.process_id}"
+        else:
+            device_id, self.device_label = _find_output(self._device_name)
         self._dev = _LoopbackDevice(
-            self.sample_rate, self.channels, self.period_ms, device_id
+            self.sample_rate, self.channels, self.period_ms, device_id,
+            process_id=self.process_id,
         )
         gen = self._consumer()
         next(gen)

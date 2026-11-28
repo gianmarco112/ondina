@@ -1,0 +1,183 @@
+"""Engine logic with fake speakers and a fake capture: no network, no sound."""
+
+import array
+import asyncio
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from ondina import engine as eng
+from ondina.streamer import PairingRequired
+
+
+class FakeSession:
+    instances: list = []
+    refuse = set()        # names that ask for a PIN
+    unreachable = set()   # names that fail to connect
+
+    def __init__(self, conf, credentials=None):
+        self.conf, self.credentials = conf, credentials
+        self.connected = True
+        self.volumes, self.metadata = [], []
+        FakeSession.instances.append(self)
+
+    async def connect(self):
+        if self.conf.name in FakeSession.unreachable:
+            raise ConnectionError("no route")
+
+    async def stream(self, src, metadata=None):
+        if self.conf.name in FakeSession.refuse and not self.credentials:
+            raise PairingRequired("pin needed")
+        self.metadata.append((metadata.title, metadata.artist))
+        while True:
+            frames = await src.readframes(352)
+            if not frames:
+                return
+            if not self.connected:
+                raise RuntimeError("not connected to remote")
+            await asyncio.sleep(0.008)
+
+    async def set_volume(self, pct):
+        self.volumes.append(pct)
+
+    async def set_metadata(self, title, artist, album):
+        self.metadata.append((title, artist))
+
+    def close(self):
+        pass
+
+
+class FakeCapture:
+    def __init__(self, on_pcm, **_kw):
+        self.on_pcm = on_pcm
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+LOUD = array.array("h", [3000, -3000] * 441).tobytes()
+QUIET = bytes(len(LOUD))
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    FakeSession.instances.clear()
+    FakeSession.refuse.clear()
+    FakeSession.unreachable.clear()
+    monkeypatch.setattr(eng, "RaopSession", FakeSession)
+    monkeypatch.setattr(eng, "LoopbackCapture", FakeCapture)
+    monkeypatch.setattr(eng, "RETRY_DELAYS", [0.2])
+    confs = {n: SimpleNamespace(name=n, address=f"10.0.0.{i}", device_info=None)
+             for i, n in enumerate(["Bedroom", "Kitchen", "TV"], 1)}
+
+    async def fake_discover(timeout=4.0, hosts=None):
+        if hosts:
+            return [c for c in confs.values()
+                    if str(c.address) in hosts and c.name not in FakeSession.unreachable]
+        return list(confs.values())
+
+    monkeypatch.setattr(eng, "discover", fake_discover)
+    events = []
+    e = eng.Engine(lambda ev, data: events.append((ev, data)))
+    e.refresh().result(5)
+    e.events = events
+    yield e
+    e.shutdown()
+
+
+def wait_for(cond, timeout=8.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def feed(e, pcm, seconds):
+    for _ in range(int(seconds / 0.01)):
+        e._on_pcm(pcm)
+        time.sleep(0.01)
+
+
+def settings(*names):
+    return eng.Settings(receivers=list(names), latency_ms=500, volume=7)
+
+
+def test_multiroom_plays_on_all_and_sets_volume(engine):
+    engine.play(settings("Bedroom", "Kitchen")).result(5)
+    assert wait_for(lambda: engine.state == "playing"
+                    and set(engine.receiver_names) == {"Bedroom", "Kitchen"}
+                    and len(engine._feeds) == 2)
+    engine.set_volume(12).result(5)
+    assert all(12 in s.volumes for s in FakeSession.instances)
+    engine.stop().result(5)
+    assert wait_for(lambda: engine.state == "idle" and not engine._feeds)
+
+
+def test_takeover_drops_only_that_speaker(engine, monkeypatch):
+    async def reachable(link):
+        return True
+    monkeypatch.setattr(engine, "_still_reachable", reachable)
+    engine.play(settings("Bedroom", "Kitchen")).result(5)
+    assert wait_for(lambda: len(engine._feeds) == 2)
+    next(s for s in FakeSession.instances if s.conf.name == "Bedroom").connected = False
+    assert wait_for(lambda: engine.receiver_names == ["Kitchen"])
+    assert ("error", ("receiver_closed", "Bedroom")) in engine.events
+    assert engine.state == "playing"
+
+
+def test_lost_speaker_reconnects(engine, monkeypatch):
+    async def unreachable(link):
+        return False
+    monkeypatch.setattr(engine, "_still_reachable", unreachable)
+    engine.play(settings("Bedroom")).result(5)
+    assert wait_for(lambda: engine.state == "playing")
+    FakeSession.instances[-1].connected = False
+    assert wait_for(lambda: ("error", ("receiver_lost", "Bedroom")) in engine.events)
+    assert wait_for(lambda: engine.state == "playing" and len(FakeSession.instances) == 2)
+
+
+def test_unreachable_speaker_keeps_retrying(engine):
+    FakeSession.unreachable.add("Kitchen")
+    engine.play(settings("Kitchen")).result(5)
+    assert wait_for(lambda: sum(1 for ev, d in engine.events
+                                if ev == "state" and d["state"] == "waiting") >= 2)
+    FakeSession.unreachable.clear()
+    assert wait_for(lambda: engine.state == "playing")
+
+
+def test_auto_connect_on_sound_and_release_after_silence(engine):
+    engine.set_auto(settings("Bedroom"), connect=True, release_min=0.02).result(5)
+    feed(engine, QUIET, 1.0)
+    assert engine.state == "idle"
+    feed(engine, LOUD, 1.0)
+    assert wait_for(lambda: engine.state == "playing")
+    assert ("auto", "connect") in engine.events
+    feed(engine, QUIET, 2.5)  # 0.02 min = 1.2 s of silence
+    assert wait_for(lambda: engine.state == "idle")
+    assert ("auto", "release") in engine.events
+
+
+def test_track_title_reaches_speakers(engine):
+    engine.play(settings("Bedroom", "Kitchen")).result(5)
+    assert wait_for(lambda: engine.state == "playing" and len(engine._feeds) == 2)
+    time.sleep(0.2)
+    engine.set_metadata("Song", "Band", "Album").result(5)
+    assert all(("Song", "Band") in s.metadata for s in FakeSession.instances)
+
+
+def test_pairing_required_is_reported_and_credentials_used(engine):
+    FakeSession.refuse.add("TV")
+    engine.play(settings("TV")).result(5)
+    assert wait_for(lambda: ("pairing", "TV") in engine.events)
+    assert wait_for(lambda: engine.state == "idle")
+    s = settings("TV")
+    s.credentials = {"TV": "creds"}
+    engine.play(s).result(5)
+    assert wait_for(lambda: engine.state == "playing")
+    assert FakeSession.instances[-1].credentials == "creds"

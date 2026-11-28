@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import array
 import asyncio
 import logging
 import statistics
 import sys
-import threading
-import time
 
 from . import __version__
 from .capture import LoopbackCapture, list_output_devices
@@ -115,101 +112,15 @@ async def cmd_play(args) -> int:
     return 0
 
 
-class _MicRecorder:
-    """Records a microphone with a timestamp per sample block."""
-
-    def __init__(self, name):
-        import miniaudio
-
-        dev_id = None
-        if name:
-            for d in miniaudio.Devices().get_captures():
-                if name.lower() in d["name"].lower():
-                    dev_id, name = d["id"], d["name"]
-                    break
-            else:
-                raise LookupError(f"No microphone matching {name!r}")
-        self.label = name or "default microphone"
-        self.blocks: list[tuple[float, array.array]] = []
-        self.lock = threading.Lock()
-        self.dev = miniaudio.CaptureDevice(
-            nchannels=1, sample_rate=SAMPLE_RATE, buffersize_msec=5, device_id=dev_id
-        )
-
-        def gen():
-            while True:
-                data = yield
-                with self.lock:
-                    self.blocks.append((time.perf_counter(), data))
-
-        g = gen()
-        next(g)
-        self.dev.start(g)
-
-    def first_peak_after(self, t0: float, threshold: int):
-        """Time of the first sample louder than threshold after t0, or None."""
-        with self.lock:
-            blocks = list(self.blocks)
-        for t_end, data in blocks:
-            n = len(data)
-            t_start = t_end - n / SAMPLE_RATE
-            if t_end < t0:
-                continue
-            for i, v in enumerate(data):
-                ts = t_start + i / SAMPLE_RATE
-                if ts >= t0 and abs(v) >= threshold:
-                    return ts
-        return None
-
-    def noise_floor(self) -> int:
-        with self.lock:
-            tail = [abs(v) for _, d in self.blocks[-40:] for v in d]
-        return int(statistics.median(tail)) if tail else 0
-
-    def close(self):
-        self.dev.close()
-
-
 async def cmd_latency_test(args) -> int:
-    """Acoustic end-to-end test: send clicks, listen for them with a microphone.
+    """Acoustic end-to-end test: send clicks, listen for them with a microphone."""
+    from .calibrate import measure
 
-    The microphone must hear the receiver. PC capture is bypassed, so this
-    measures network + receiver; add the PC part printed by `play`.
-    """
-    set_receiver_latency(args.latency, SAMPLE_RATE)
     conf = await find_device(args.target, args.timeout)
-    source = LiveSource(SAMPLE_RATE, 2, target_ms=0, max_ms=10_000)
-    session = RaopSession(conf)
-    await session.connect()
-    mic = _MicRecorder(args.mic)
-    _print(f"Receiver: {conf.name}  Microphone: {mic.label}")
-    click = array.array("h", [20000] * 400 + [0] * 1000)  # ~4.5 ms pulse, stereo
-    results = []
-
-    async def driver():
-        await asyncio.sleep(3.0)  # let the stream and the mic settle
-        for _ in range(args.count):
-            floor = mic.noise_floor()
-            threshold = max(args.threshold, floor * 8)
-            t_send = time.perf_counter()
-            source.write(click.tobytes())
-            await asyncio.sleep(args.latency / 1000 + 1.0)
-            ts = mic.first_peak_after(t_send, threshold)
-            if ts is None:
-                _print("click not detected (mic too far, or volume too low?)")
-            else:
-                delay = (ts - t_send) * 1000
-                results.append(delay)
-                _print(f"click heard after {delay:.0f} ms")
-            await asyncio.sleep(0.3)
-        source.close_stream()
-
-    try:
-        await session.set_volume(args.volume)
-        await asyncio.gather(session.stream(source), driver())
-    finally:
-        mic.close()
-        session.close()
+    results = await measure(
+        conf, args.latency, args.mic, args.volume, args.count, args.threshold,
+        report=_print,
+    )
     if results:
         _print(f"median {statistics.median(results):.0f} ms over {len(results)} clicks")
     return 0

@@ -251,3 +251,75 @@ def set_autostart(enabled: bool, value_name: str = RUN_VALUE) -> None:
                 winreg.DeleteValue(key, value_name)
             except FileNotFoundError:
                 pass
+
+
+# --------------------------------------------------------------------------
+# Apps that are playing sound (for single-app capture)
+# --------------------------------------------------------------------------
+
+
+def audio_apps() -> list[tuple[int, str]]:
+    """(pid, name) of processes with an audio session, without duplicates."""
+    from pycaw.utils import AudioUtilities
+
+    seen: dict[str, int] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for session in AudioUtilities.GetAllSessions():
+            proc = session.Process
+            if proc is None:
+                continue
+            try:
+                name = proc.name()
+            except Exception:
+                continue
+            if name.lower() in ("python.exe", "pythonw.exe", "ondina.exe"):
+                continue
+            seen.setdefault(name, proc.pid)
+    return sorted(((pid, name) for name, pid in seen.items()), key=lambda x: x[1].lower())
+
+
+def find_process(name: str) -> int:
+    """PID of a running process by executable name (0 if not running).
+
+    Browsers run many processes; the oldest one is the parent of the others,
+    and process loopback includes child processes, so prefer it.
+    """
+    import psutil
+
+    best = None
+    for proc in psutil.process_iter(["name", "create_time"]):
+        if (proc.info["name"] or "").lower() == name.lower():
+            if best is None or proc.info["create_time"] < best.info["create_time"]:
+                best = proc
+    return best.pid if best else 0
+
+
+# --------------------------------------------------------------------------
+# Media keys (commands coming from the speaker)
+# --------------------------------------------------------------------------
+
+_MEDIA_VK = {
+    "playpause": 0xB3,  # VK_MEDIA_PLAY_PAUSE
+    "play": 0xB3,
+    "pause": 0xB3,
+    "stop": 0xB2,  # VK_MEDIA_STOP
+    "next": 0xB0,  # VK_MEDIA_NEXT_TRACK
+    "previous": 0xB1,  # VK_MEDIA_PREV_TRACK
+}
+
+
+def press_media_key(command: str) -> bool:
+    """Press the Windows media key for a command; False if there is none.
+
+    Media keys go to whatever app Windows treats as the current media
+    session (Spotify, a browser tab with YouTube, ...).
+    """
+    vk = _MEDIA_VK.get(command)
+    if vk is None:
+        return False
+    user32 = ctypes.windll.user32
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x1, 0x2
+    user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0)
+    user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+    return True

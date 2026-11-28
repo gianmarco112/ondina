@@ -4,29 +4,42 @@ The GUI (or any other front end) calls the thread-safe methods below and gets
 events back through the `notify` callback, which is called on the engine
 thread: the front end must hand them over to its own thread.
 
-Once play() is called the engine keeps the stream going: if the speaker can't
-be found, or the connection fails or drops, it retries with growing pauses
-until stop() is called. The one exception is when the speaker itself closes
-the session while it is reachable, which means another sender (an iPhone,
-another PC) took it over: fighting for it would be rude, so Ondina stops.
+One capture feeds any number of speakers ("links"). Each link has its own
+connection, jitter buffer and retry loop, so one speaker dropping out does not
+stop the others. All links use the same receiver buffer and are fed the same
+audio at the same moment, so they play roughly in sync (best effort: within a
+few tens of milliseconds, depending on each speaker's own output delay).
+
+Once play() is called a link keeps going: if its speaker can't be found, or
+the connection fails or drops, it retries with growing pauses. The exception
+is when a reachable speaker closes the session itself: another sender (an
+iPhone, another PC) took it over, and Ondina lets it go.
+
+Auto mode: the capture keeps running while idle; when the PC starts playing
+sound the engine connects by itself, and after a configurable silence it
+disconnects, freeing the speakers for other people.
 """
 
 from __future__ import annotations
 
+import array
 import asyncio
 import logging
 import threading
+import time
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .capture import LoopbackCapture, list_output_devices
 from .source import LiveSource
 from .streamer import (
+    PairingRequired,
     RaopSession,
+    begin_pairing,
     discover,
     find_device,
-    receiver_connected,
+    finish_pairing,
     set_receiver_latency,
 )
 
@@ -34,23 +47,48 @@ _LOGGER = logging.getLogger(__name__)
 
 SAMPLE_RATE = 44100
 RETRY_DELAYS = [2, 5, 10, 20, 30]  # seconds; the last one repeats
+SOUND_THRESHOLD = 64  # int16 peak; anything quieter counts as silence
+SOUND_HOLD_S = 0.4  # sound must last this long to trigger auto-connect
 
 # Events sent to notify(event, data):
-#   "receivers"  data = list of (name, address, model)
-#   "state"      data = {"state": "idle"|"connecting"|"playing"|"waiting",
-#                        "receiver": name, "retry_in": seconds (waiting only)}
-#   "volume"     data = float 0-100
-#   "stats"      data = {"pc_ms": float, "receiver_ms": int}
-#   "error"      data = message (str); "receiver_closed" is a known code
+#   "receivers"    list of (name, address, model)
+#   "state"        {"state": "idle"|"connecting"|"playing"|"waiting",
+#                   "receivers": {name: link state}, "retry_in": seconds}
+#   "volume"       float 0-100
+#   "stats"        {"pc_ms": float, "receiver_ms": int}
+#   "error"        (code or message, receiver name or None);
+#                  codes: "receiver_closed", "receiver_lost", "pairing_failed"
+#   "pairing"      receiver name: it needs a PIN (shown on the TV)
+#   "paired"       (receiver name, credentials) to store
+#   "auto"         "connect" | "release" (auto mode acted)
 Notify = Callable[[str, object], None]
 
 
 @dataclass
-class PlayRequest:
-    receiver: str
-    latency_ms: int
-    volume: float
-    source: Optional[str]
+class Source:
+    """What to capture: an output device, or one app (process loopback)."""
+
+    device: Optional[str] = None
+    process_name: Optional[str] = None  # e.g. "Spotify.exe"
+
+
+@dataclass
+class Link:
+    name: str
+    state: str = "connecting"
+    session: Optional[RaopSession] = None
+    source: Optional[LiveSource] = None
+    task: Optional[asyncio.Task] = None
+    retry_in: int = 0
+
+
+@dataclass
+class Settings:
+    receivers: list[str] = field(default_factory=list)
+    latency_ms: int = 500
+    volume: float = 10.0
+    source: Source = field(default_factory=Source)
+    credentials: dict = field(default_factory=dict)  # receiver name -> creds
 
 
 class Engine:
@@ -62,24 +100,32 @@ class Engine:
         )
         self._thread.start()
         self._receivers: dict = {}  # name -> pyatv config
-        self._want: Optional[PlayRequest] = None
-        self._supervisor: Optional[asyncio.Task] = None
-        self._session: Optional[RaopSession] = None
-        self._source: Optional[LiveSource] = None
+        self._links: dict[str, Link] = {}
+        self._capture: Optional[LoopbackCapture] = None
+        self._capture_spec: Optional[Source] = None
+        self._lock = threading.Lock()  # guards the list of sources fed by capture
+        self._feeds: list[LiveSource] = []
+        self.settings = Settings()
         self.state = "idle"
-        self.receiver_name: Optional[str] = None
         self.volume = 10.0
+        # Sound detection (written by the capture thread).
+        self._last_sound = 0.0
+        self._sound_since = 0.0
+        # Auto mode.
+        self.auto_connect = False
+        self.auto_release_min = 0  # 0 = never
+        self._auto_task: Optional[asyncio.Task] = None
+        self._pairing: dict = {}  # receiver name -> pyatv pairing handler
+        self._metadata = ("", "", "")
+        self._started_at = 0.0
 
     # ---- thread-safe API ------------------------------------------------
 
     def refresh(self) -> Future:
         return self._submit(self._refresh())
 
-    def play(
-        self, receiver: str, latency_ms: int, volume: float, source: Optional[str]
-    ) -> Future:
-        req = PlayRequest(receiver, latency_ms, volume, source)
-        return self._submit(self._play(req))
+    def play(self, settings: Settings) -> Future:
+        return self._submit(self._play(settings))
 
     def stop(self) -> Future:
         return self._submit(self._stop())
@@ -87,9 +133,25 @@ class Engine:
     def set_volume(self, pct: float) -> Future:
         return self._submit(self._set_volume(pct))
 
+    def set_metadata(self, title: str, artist: str, album: str) -> Future:
+        return self._submit(self._set_metadata(title, artist, album))
+
+    def set_auto(self, settings: Settings, connect: bool, release_min: int) -> Future:
+        return self._submit(self._set_auto(settings, connect, release_min))
+
+    def begin_pairing(self, receiver: str) -> Future:
+        return self._submit(self._begin_pairing(receiver))
+
+    def finish_pairing(self, receiver: str, pin: str) -> Future:
+        return self._submit(self._finish_pairing(receiver, pin))
+
+    def run(self, coro) -> Future:
+        """Run any coroutine on the engine loop (used by add-ons)."""
+        return self._submit(coro)
+
     def shutdown(self) -> None:
         try:
-            self._submit(self._stop()).result(timeout=5)
+            self._submit(self._shutdown()).result(timeout=6)
         except Exception:  # best effort on exit
             pass
         self._loop.call_soon_threadsafe(self._loop.stop)
@@ -101,7 +163,61 @@ class Engine:
     @property
     def active(self) -> bool:
         """True from play() until stop(), including while reconnecting."""
-        return self._want is not None
+        return bool(self._links)
+
+    @property
+    def receiver_names(self) -> list[str]:
+        return list(self._links)
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        return self._loop
+
+    # ---- capture (shared by all links) ------------------------------------
+
+    def _on_pcm(self, pcm: bytes) -> None:
+        """Capture thread: detect sound and feed every link."""
+        samples = array.array("h", pcm)
+        if samples:
+            peak = max(max(samples), -min(samples))
+            now = time.monotonic()
+            if peak > SOUND_THRESHOLD:
+                if not self._sound_since:
+                    self._sound_since = now
+                self._last_sound = now
+            elif now - self._last_sound > SOUND_HOLD_S:
+                self._sound_since = 0.0
+        with self._lock:
+            feeds = list(self._feeds)
+        for src in feeds:
+            src.write(pcm)
+
+    def _ensure_capture(self, spec: Source) -> None:
+        if self._capture is not None and self._capture_spec == spec:
+            return
+        self._stop_capture()
+        pid = 0
+        if spec.process_name:
+            from .winsys import find_process
+
+            pid = find_process(spec.process_name)
+            if not pid:
+                raise LookupError(f"{spec.process_name} is not running")
+        cap = LoopbackCapture(
+            self._on_pcm, device=spec.device, sample_rate=SAMPLE_RATE, process_id=pid
+        )
+        cap.start()
+        self._capture, self._capture_spec = cap, spec
+
+    def _stop_capture(self) -> None:
+        if self._capture is not None:
+            self._capture.stop()
+        self._capture = None
+        self._capture_spec = None
+
+    def _maybe_stop_capture(self) -> None:
+        if not self._links and not self.auto_connect:
+            self._stop_capture()
 
     # ---- engine thread ----------------------------------------------------
 
@@ -114,11 +230,26 @@ class Engine:
         if not fut.cancelled() and fut.exception():
             ex = fut.exception()
             _LOGGER.debug("Engine call failed", exc_info=ex)
-            self._notify("error", str(ex) or type(ex).__name__)
+            self._notify("error", (str(ex) or type(ex).__name__, None))
 
-    def _set_state(self, state: str, **extra) -> None:
+    def _publish_state(self) -> None:
+        links = self._links.values()
+        if not self._links:
+            state = "idle"
+        elif any(l.state == "playing" for l in links):
+            state = "playing"
+        elif any(l.state == "connecting" for l in links):
+            state = "connecting"
+        else:
+            state = "waiting"
         self.state = state
-        self._notify("state", {"state": state, "receiver": self.receiver_name, **extra})
+        retry = min((l.retry_in for l in links if l.state == "waiting"), default=0)
+        self._notify(
+            "state",
+            {"state": state,
+             "receivers": {l.name: l.state for l in links},
+             "retry_in": retry},
+        )
 
     async def _refresh(self) -> None:
         confs = await discover(4.0)
@@ -129,48 +260,63 @@ class Engine:
             rows.append((c.name, str(c.address), model))
         self._notify("receivers", rows)
 
-    async def _play(self, req: PlayRequest) -> None:
+    async def _play(self, settings: Settings) -> None:
         await self._stop()
-        self._want = req
-        self.receiver_name = req.receiver
-        self.volume = req.volume
-        self._supervisor = asyncio.create_task(self._supervise())
+        if not settings.receivers:
+            raise LookupError("no speaker selected")
+        self.settings = settings
+        self.volume = settings.volume
+        self._started_at = time.monotonic()
+        set_receiver_latency(settings.latency_ms, SAMPLE_RATE)
+        self._ensure_capture(settings.source)
+        for name in settings.receivers:
+            link = Link(name)
+            self._links[name] = link
+            link.task = asyncio.create_task(self._supervise(link))
+        self._publish_state()
 
-    async def _supervise(self) -> None:
+    async def _supervise(self, link: Link) -> None:
         attempt = 0
         try:
-            while self._want is not None:
-                req = self._want
-                self._set_state("connecting")
+            while link.name in self._links:
+                link.state = "connecting"
+                self._publish_state()
                 try:
-                    session, capture, src = await self._open(req)
+                    await self._open(link)
                 except asyncio.CancelledError:
                     raise
+                except PairingRequired:
+                    self._notify("pairing", link.name)
+                    break
                 except Exception as ex:
-                    _LOGGER.debug("Connect failed", exc_info=True)
-                    self._notify("error", str(ex) or type(ex).__name__)
-                    attempt = await self._wait_retry(attempt)
+                    _LOGGER.debug("Connect to %s failed", link.name, exc_info=True)
+                    self._notify("error", (str(ex) or type(ex).__name__, link.name))
+                    attempt = await self._wait_retry(link, attempt)
                     continue
                 attempt = 0
-                reason = await self._run(session, capture, src)
-                if self._want is None:
+                reason = await self._run(link)
+                if link.name not in self._links:
                     break
-                if reason == "receiver_closed" and await self._still_reachable(req):
+                if reason == "pairing":
+                    self._notify("pairing", link.name)
+                    break
+                if reason == "receiver_closed" and await self._still_reachable(link):
                     # Reachable but it closed on us: someone else is using it.
-                    self._notify("error", reason)
-                    self._want = None
+                    self._notify("error", (reason, link.name))
                     break
                 if reason == "receiver_closed":
                     reason = "receiver_lost"  # rebooting or off the network
                 if reason:
-                    self._notify("error", reason)
-                attempt = await self._wait_retry(attempt)
+                    self._notify("error", (reason, link.name))
+                attempt = await self._wait_retry(link, attempt)
         finally:
-            self._supervisor = None
-            self._set_state("idle")
+            if self._links.get(link.name) is link:
+                del self._links[link.name]
+            self._publish_state()
+            self._maybe_stop_capture()
 
-    async def _still_reachable(self, req: PlayRequest) -> bool:
-        conf = self._receivers.get(req.receiver)
+    async def _still_reachable(self, link: Link) -> bool:
+        conf = self._receivers.get(link.name)
         if conf is None:
             return False
         await asyncio.sleep(2)
@@ -180,9 +326,10 @@ class Engine:
             return False
         return bool(found)
 
-    async def _wait_retry(self, attempt: int) -> int:
+    async def _wait_retry(self, link: Link, attempt: int) -> int:
         delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
-        self._set_state("waiting", retry_in=delay)
+        link.state, link.retry_in = "waiting", delay
+        self._publish_state()
         await asyncio.sleep(delay)
         # Rescan before retrying: the speaker may have a new address.
         try:
@@ -191,85 +338,182 @@ class Engine:
             pass
         return attempt + 1
 
-    async def _open(self, req: PlayRequest):
-        conf = self._receivers.get(req.receiver) or await find_device(req.receiver)
-        set_receiver_latency(req.latency_ms, SAMPLE_RATE)
-        src = LiveSource(SAMPLE_RATE, 2, target_ms=20, max_ms=80)
-        session = RaopSession(conf)
-        try:
-            await session.connect()
-            capture = LoopbackCapture(src.write, device=req.source)
-            capture.start()
-        except BaseException:
-            session.close()
-            raise
+    async def _open(self, link: Link) -> None:
+        conf = self._receivers.get(link.name) or await find_device(link.name)
+        session = RaopSession(conf, self.settings.credentials.get(link.name))
+        await session.connect()
         try:
             await session.set_volume(self.volume)
         except BaseException:
-            capture.stop()
             session.close()
             raise
-        return session, capture, src
+        link.session = session
 
-    async def _run(self, session, capture, src) -> Optional[str]:
+    async def _run(self, link: Link) -> Optional[str]:
         """Stream until stopped or the connection ends; return why it ended."""
-        self._session, self._source = session, src
+        session = link.session
+        src = LiveSource(SAMPLE_RATE, 2, target_ms=20, max_ms=80)
+        link.source = src
+        with self._lock:
+            self._feeds.append(src)
+        link.state = "playing"
+        self._publish_state()
         self._notify("volume", self.volume)
-        self._set_state("playing")
-        watchdog = asyncio.create_task(self._watch(src))
+        watchdog = asyncio.create_task(self._watch(link))
+        title, artist, album = self._metadata
+        from pyatv.interface import MediaMetadata
+
+        meta = MediaMetadata(title=title or "PC audio", artist=artist or "Windows",
+                             album=album or None, duration=0.0)
         reason = None
         try:
-            await session.stream(src)
+            await session.stream(src, metadata=meta)
         except asyncio.CancelledError:
             raise
+        except PairingRequired:
+            reason = "pairing"
         except Exception as ex:
-            reason = None if receiver_connected() else "receiver_closed"
+            reason = None if session.connected else "receiver_closed"
             reason = reason or str(ex) or type(ex).__name__
         finally:
             if watchdog.done() and not watchdog.cancelled() and watchdog.result():
                 reason = watchdog.result()
             watchdog.cancel()
-            capture.stop()
+            with self._lock:
+                if src in self._feeds:
+                    self._feeds.remove(src)
             session.close()
-            self._session = self._source = None
+            link.session = link.source = None
         return reason
 
-    async def _watch(self, src: LiveSource) -> Optional[str]:
+    async def _watch(self, link: Link) -> Optional[str]:
+        src, session = link.source, link.session
         while True:
             await asyncio.sleep(1.0)
-            if not receiver_connected():
+            if not session.connected:
                 src.close_stream()
                 return "receiver_closed"
             lv = src.stats.level_samples[-200:]
             buf_ms = sum(lv) / len(lv) / SAMPLE_RATE * 1000 if lv else 0.0
             self._notify(
-                "stats",
-                {"pc_ms": 10 + buf_ms, "receiver_ms": self._want.latency_ms
-                 if self._want else 0},
+                "stats", {"pc_ms": 10 + buf_ms, "receiver_ms": self.settings.latency_ms}
             )
 
     async def _stop(self) -> None:
-        self._want = None
-        task = self._supervisor
-        if task is None:
-            return
-        if self._source is not None:
-            # Let pyatv finish cleanly (it sends TEARDOWN) instead of cancelling.
-            self._source.close_stream()
+        links = list(self._links.values())
+        self._links.clear()  # supervisors see this and finish
+        for link in links:
+            if link.source is not None:
+                # Let pyatv finish cleanly (it sends TEARDOWN) instead of cancelling.
+                link.source.close_stream()
+        for link in links:
+            if link.task is None:
+                continue
             try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=4)
-                return
+                await asyncio.wait_for(asyncio.shield(link.task), timeout=4)
             except Exception:
-                pass
-        task.cancel()
-        try:
-            await task
-        except BaseException:
-            pass
+                link.task.cancel()
+        self._publish_state()
+        self._maybe_stop_capture()
+
+    async def _shutdown(self) -> None:
+        self.auto_connect = False
+        if self._auto_task:
+            self._auto_task.cancel()
+        await self._stop()
+        self._stop_capture()
 
     async def _set_volume(self, pct: float) -> None:
         pct = max(0.0, min(100.0, pct))
         self.volume = pct
-        if self._session and self.state == "playing":
-            await self._session.set_volume(pct)
+        self.settings.volume = pct
+        for link in list(self._links.values()):
+            if link.session and link.state == "playing":
+                try:
+                    await link.session.set_volume(pct)
+                except Exception:
+                    _LOGGER.debug("set_volume on %s failed", link.name, exc_info=True)
         self._notify("volume", pct)
+
+    async def _set_metadata(self, title: str, artist: str, album: str) -> None:
+        self._metadata = (title, artist, album)
+        for link in list(self._links.values()):
+            if link.session and link.state == "playing":
+                try:
+                    await link.session.set_metadata(title, artist, album)
+                except Exception:
+                    _LOGGER.debug("metadata to %s failed", link.name, exc_info=True)
+
+    # ---- auto mode -----------------------------------------------------------
+
+    async def _set_auto(self, settings: Settings, connect: bool, release_min: int):
+        self.settings = settings
+        self.auto_connect = connect
+        self.auto_release_min = release_min
+        if connect:
+            self._ensure_capture(settings.source)
+        else:
+            self._maybe_stop_capture()
+        if self._auto_task is None and (connect or release_min):
+            self._auto_task = asyncio.create_task(self._auto_loop())
+
+    async def _auto_loop(self) -> None:
+        try:
+            while self.auto_connect or self.auto_release_min:
+                await asyncio.sleep(0.5)
+                now = time.monotonic()
+                sounding = self._sound_since and now - self._sound_since >= SOUND_HOLD_S
+                if self.auto_connect and not self._links and sounding:
+                    if self.settings.receivers:
+                        self._notify("auto", "connect")
+                        await self._play(self.settings)
+                elif self._links and self.auto_release_min and self.state == "playing":
+                    quiet = now - max(self._last_sound, self._play_started())
+                    if quiet >= self.auto_release_min * 60:
+                        self._notify("auto", "release")
+                        await self._stop()
+                        # Do not reconnect on the leftover of the same silence.
+                        self._sound_since = 0.0
+        finally:
+            self._auto_task = None
+
+    def _play_started(self) -> float:
+        # Silence is counted from when streaming started at the earliest.
+        return self._started_at
+
+    # ---- pairing (Apple TV) --------------------------------------------------
+
+    async def _begin_pairing(self, receiver: str) -> None:
+        conf = self._receivers.get(receiver) or await find_device(receiver)
+        self._pairing[receiver] = await begin_pairing(conf)
+
+    async def _finish_pairing(self, receiver: str, pin: str) -> None:
+        handler = self._pairing.pop(receiver, None)
+        if handler is None:
+            raise RuntimeError("pairing was not started")
+        creds = await finish_pairing(handler, pin)
+        if not creds:
+            self._notify("error", ("pairing_failed", receiver))
+            return
+        self.settings.credentials[receiver] = creds
+        self._notify("paired", (receiver, creds))
+
+    # ---- delay measurement -----------------------------------------------------
+
+    def calibrate(self, receiver: str, mic: Optional[str], volume: float) -> Future:
+        return self._submit(self._calibrate(receiver, mic, volume))
+
+    async def _calibrate(self, receiver: str, mic: Optional[str], volume: float):
+        from .calibrate import measure
+
+        await self._stop()
+        conf = self._receivers.get(receiver) or await find_device(receiver)
+        lines: list[str] = []
+        results = await measure(
+            conf, self.settings.latency_ms, mic, volume, count=5,
+            credentials=self.settings.credentials.get(receiver),
+            report=lines.append,
+        )
+        self._notify("calibration", {"receiver": receiver,
+                                     "latency_ms": self.settings.latency_ms,
+                                     "results": results})

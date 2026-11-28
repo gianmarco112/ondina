@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ondina"
-version = "0.1.0"
+version = "0.2.0"
 description = "Stream Windows system audio to AirPlay speakers (HomePod, Sonos, ...)"
 readme = "README.md"
 license = "MIT"
@@ -31,6 +31,13 @@ dependencies = [
     # Windows 11 look (Sun Valley ttk theme) and following light/dark mode.
     "sv-ttk>=2.6",
     "darkdetect>=0.8",
+    # Song title from Windows media controls (SMTC).
+    "winrt-runtime>=2",
+    "winrt-Windows.Media.Control>=2",
+    "winrt-Windows.Foundation>=2",
+    "winrt-Windows.Foundation.Collections>=2",
+    # Finding a process by name for single-app capture (also a pycaw dependency).
+    "psutil>=5",
 ]
 
 [project.scripts]
@@ -41,3 +48,6 @@ ondina-gui = "ondina.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]

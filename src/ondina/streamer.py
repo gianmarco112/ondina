@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from random import randrange
 from typing import Optional
 
 import pyatv
 from pyatv.const import Protocol
+from pyatv.interface import MediaMetadata
 from pyatv.protocols import raop as _raop
 from pyatv.protocols.raop.audio_source import AudioSource
 from pyatv.protocols.raop.protocols import StreamContext
@@ -18,15 +20,27 @@ DEFAULT_LATENCY_MS = 1500  # what pyatv uses: 22050 + 44100 frames
 
 _latency_frames: Optional[int] = None
 
+# One DACP identity for every session this process opens. Speakers use it to
+# send remote commands (play/pause, next...) back to us; see remote.py.
+DACP_ID = f"{randrange(2 ** 64):016X}"
+ACTIVE_REMOTE = str(randrange(2 ** 32))
+
+# Playback manager of each live session, by receiver IP address.
+_managers: dict[str, object] = {}
+
 
 def _install_hooks() -> None:
-    """Teach pyatv two things it does not do out of the box.
+    """Teach pyatv a few things it does not do out of the box.
 
     1. Accept an already-open AudioSource (our live buffer) in stream_file().
        pyatv only takes file paths, URLs and byte readers that miniaudio decodes.
     2. Use a configurable receiver buffer. pyatv hard-codes 1.5 s of latency in
        StreamContext.reset(); the receiver plays each sample that long after the
        time announced in the sync packets.
+    3. Keep a handle on each session (RTSP connection and stream client), to
+       notice when a receiver closes it (pyatv keeps sending audio in that case
+       and only fails at TEARDOWN) and to update the track title mid-stream.
+    4. Use our own DACP identity, so remote commands reach remote.py.
     """
     if getattr(_raop, "_ondina_hooked", False):
         return
@@ -48,28 +62,20 @@ def _install_hooks() -> None:
 
     StreamContext.reset = reset
 
-    # 3. Remember the RTSP connection, so we can notice when the receiver closes
-    #    the session (for example because another sender took the speaker).
-    #    pyatv keeps sending audio in that case and only fails at TEARDOWN.
     original_setup = _raop.RaopPlaybackManager.setup
 
     async def setup(self, *args, **kwargs):
         result = await original_setup(self, *args, **kwargs)
-        global _rtsp_connection
-        _rtsp_connection = getattr(self, "_connection", None)
+        rtsp = getattr(self, "_rtsp", None)
+        if rtsp is not None:
+            # No RTSP request has been sent yet at this point.
+            rtsp.dacp_id = DACP_ID
+            rtsp.active_remote = ACTIVE_REMOTE
+        _managers[str(self.core.config.address)] = self
         return result
 
     _raop.RaopPlaybackManager.setup = setup
     _raop._ondina_hooked = True
-
-
-_rtsp_connection = None
-
-
-def receiver_connected() -> bool:
-    """False once the receiver has closed the current RTSP session."""
-    conn = _rtsp_connection
-    return conn is None or getattr(conn, "transport", None) is not None
 
 
 def set_receiver_latency(ms: int, sample_rate: int = 44100) -> None:
@@ -105,33 +111,92 @@ async def find_device(name_or_ip: str, timeout: float = 4.0):
     return match[0]
 
 
+class PairingRequired(Exception):
+    """The receiver wants a PIN (Apple TV with access control)."""
+
+
+async def begin_pairing(conf):
+    """Start pairing; the receiver shows a PIN. Returns the pairing handler."""
+    loop = asyncio.get_running_loop()
+    handler = await pyatv.pair(conf, Protocol.RAOP, loop)
+    await handler.begin()
+    return handler
+
+
+async def finish_pairing(handler, pin: str) -> Optional[str]:
+    """Finish pairing with the PIN; returns credentials to store, or None."""
+    try:
+        handler.pin(int(pin))
+        await handler.finish()
+        if handler.has_paired:
+            return handler.service.credentials
+        return None
+    finally:
+        await handler.close()
+
+
 class RaopSession:
     """One connection to one receiver."""
 
-    def __init__(self, conf) -> None:
+    def __init__(self, conf, credentials: Optional[str] = None) -> None:
         self.conf = conf
         self.atv = None
+        if credentials:
+            conf.set_credentials(Protocol.RAOP, credentials)
+
+    @property
+    def address(self) -> str:
+        return str(self.conf.address)
 
     async def connect(self) -> None:
         _install_hooks()
         loop = asyncio.get_running_loop()
         # Only RAOP: the AirPlay remote-control channel is refused by HomePods
         # for unpaired clients and is not needed for audio.
-        self.atv = await pyatv.connect(self.conf, loop, protocol=Protocol.RAOP)
+        try:
+            self.atv = await pyatv.connect(self.conf, loop, protocol=Protocol.RAOP)
+        except pyatv.exceptions.AuthenticationError as ex:
+            raise PairingRequired(str(ex)) from ex
 
-    async def stream(self, source: AudioSource) -> None:
-        await self.atv.stream.stream_file(source)
+    async def stream(self, source: AudioSource, metadata=None) -> None:
+        try:
+            await self.atv.stream.stream_file(source, metadata=metadata)
+        except pyatv.exceptions.AuthenticationError as ex:
+            raise PairingRequired(str(ex)) from ex
+        except pyatv.exceptions.HttpError as ex:
+            if "403" in str(ex) or "470" in str(ex) or "401" in str(ex):
+                raise PairingRequired(str(ex)) from ex
+            raise
 
     async def set_volume(self, pct: float) -> None:
         await self.atv.audio.set_volume(max(0.0, min(100.0, pct)))
+
+    async def set_metadata(self, title: str, artist: str, album: str) -> None:
+        """Update the track shown/announced by the receiver while streaming."""
+        manager = _managers.get(self.address)
+        client = getattr(manager, "_stream_client", None)
+        context = getattr(manager, "_context", None)
+        if client is None or context is None:
+            return
+        meta = MediaMetadata(title=title, artist=artist, album=album, duration=0.0)
+        client._metadata = meta  # keeps pyatv's own playback_info in step
+        await client.rtsp.set_metadata(
+            context.rtsp_session, context.rtpseq, context.rtptime, meta
+        )
+
+    @property
+    def connected(self) -> bool:
+        """False once the receiver has closed the RTSP session."""
+        manager = _managers.get(self.address)
+        conn = getattr(manager, "_connection", None)
+        return conn is None or getattr(conn, "transport", None) is not None
 
     @property
     def volume(self) -> float:
         return self.atv.audio.volume
 
     def close(self) -> None:
-        global _rtsp_connection
-        _rtsp_connection = None
+        _managers.pop(self.address, None)
         if self.atv:
             self.atv.close()
             self.atv = None

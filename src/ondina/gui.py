@@ -1,4 +1,4 @@
-"""Small window plus a notification-area (tray) icon next to the clock.
+"""Window plus a notification-area (tray) icon next to the clock.
 
 tkinter runs on the main thread; pystray runs its own Windows message loop on
 a second thread; the streaming engine and the keyboard hook have their own
@@ -9,135 +9,27 @@ by tkinter.
 from __future__ import annotations
 
 import json
-import locale
 import os
 import queue
+import statistics
 import sys
+import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import messagebox, simpledialog, ttk
 
 import pystray
-from PIL import Image, ImageDraw
 
-from . import __version__
-from . import winsys
-from .engine import Engine
+from . import __version__, winsys
+from .engine import Engine, Settings, Source
+from .i18n import T, seconds
+from .widgets import PALETTE, VolumeOverlay, make_icon, system_theme, title_bar
 
 LATENCIES = [250, 500, 1000, 1500]
 STEPS = [2, 4, 5, 10]
-
-_TEXT = {
-    "en": {
-        "receiver": "Speaker",
-        "source": "Audio from",
-        "default_source": "Default output",
-        "latency": "Delay",
-        "latency_fmt": "{} ms",
-        "latency_low": "{} ms (lowest)",
-        "latency_safe": "{} ms (most stable)",
-        "volume": "Volume",
-        "play": "Play",
-        "stop": "Stop",
-        "refresh": "Refresh",
-        "options": "Options",
-        "settings": "Settings",
-        "autoplay": "Start playing when Ondina opens",
-        "mute_pc": "Mute the PC speakers while streaming",
-        "keys": "Volume keys control the speaker",
-        "ctrl_alt": "Also Ctrl+Alt+Up / Down / M",
-        "step": "Volume step",
-        "autostart": "Start with Windows",
-        "searching": "Looking for speakers…",
-        "none_found": "No speakers found. Check the network, then Refresh.",
-        "found": "{} speakers found.",
-        "idle": "Stopped.",
-        "connecting": "Connecting to {}…",
-        "waiting": "Can't reach {}. Trying again in {} s…",
-        "playing": "Playing on {} · delay ≈ {} s",
-        "receiver_closed": "{} closed the session: another app or device "
-        "(e.g. TuneBlade or an iPhone) is using it.",
-        "receiver_lost": "Lost the connection to {}.",
-        "error": "Error: {}",
-        "show": "Show Ondina",
-        "play_on": "Play on {}",
-        "choose": "Speaker",
-        "vol_up": "Volume up",
-        "vol_down": "Volume down",
-        "quit": "Quit",
-        "still_running": "Ondina is still running next to the clock.",
-        "pick_first": "Choose a speaker first.",
-        "muted": "muted",
-        "autostart_failed": "Could not change start with Windows: {}",
-        "mute_failed": "Could not mute the PC speakers: {}",
-    },
-    "it": {
-        "receiver": "Altoparlante",
-        "source": "Audio da",
-        "default_source": "Uscita predefinita",
-        "latency": "Ritardo",
-        "latency_fmt": "{} ms",
-        "latency_low": "{} ms (minimo)",
-        "latency_safe": "{} ms (più stabile)",
-        "volume": "Volume",
-        "play": "Riproduci",
-        "stop": "Ferma",
-        "refresh": "Aggiorna",
-        "options": "Opzioni",
-        "settings": "Impostazioni",
-        "autoplay": "Avvia la riproduzione all'apertura",
-        "mute_pc": "Silenzia le casse del PC durante lo streaming",
-        "keys": "I tasti del volume regolano l'altoparlante",
-        "ctrl_alt": "Anche Ctrl+Alt+Su / Giù / M",
-        "step": "Passo del volume",
-        "autostart": "Avvia con Windows",
-        "searching": "Cerco gli altoparlanti…",
-        "none_found": "Nessun altoparlante trovato. Controlla la rete e premi Aggiorna.",
-        "found": "Altoparlanti trovati: {}.",
-        "idle": "Fermo.",
-        "connecting": "Mi collego a {}…",
-        "waiting": "{} non risponde. Riprovo tra {} s…",
-        "playing": "In riproduzione su {} · ritardo ≈ {} s",
-        "receiver_closed": "{} ha chiuso la sessione: lo sta usando un altro "
-        "programma o dispositivo (es. TuneBlade o un iPhone).",
-        "receiver_lost": "Connessione con {} persa.",
-        "error": "Errore: {}",
-        "show": "Mostra Ondina",
-        "play_on": "Riproduci su {}",
-        "choose": "Altoparlante",
-        "vol_up": "Alza volume",
-        "vol_down": "Abbassa volume",
-        "quit": "Esci",
-        "still_running": "Ondina resta attivo vicino all'orologio.",
-        "pick_first": "Scegli prima un altoparlante.",
-        "muted": "muto",
-        "autostart_failed": "Non riesco a cambiare l'avvio con Windows: {}",
-        "mute_failed": "Non riesco a silenziare le casse del PC: {}",
-    },
-}
-
-
-def _language() -> str:
-    try:
-        lang = locale.getlocale()[0] or ""
-    except Exception:
-        lang = ""
-    if not lang and sys.platform == "win32":
-        import ctypes
-
-        lang = locale.windows_locale.get(
-            ctypes.windll.kernel32.GetUserDefaultUILanguage(), ""
-        )
-    return "it" if lang.lower().startswith("it") else "en"
-
-
-LANG = _language()
-T = _TEXT[LANG]
-
-
-def _seconds(value: float) -> str:
-    text = f"{value:.2f}"
-    return text.replace(".", ",") if LANG == "it" else text
+RELEASE_MINUTES = [0, 2, 5, 10, 30]
+PC_PART_MS = 45  # capture + jitter buffer, measured; added to calibration
+RENDER_MS = 70  # HomePod output delay it reports (arrivalToRenderLatencyMs)
 
 
 def _settings_path() -> Path:
@@ -161,134 +53,27 @@ def _save_settings(data: dict) -> None:
         pass
 
 
-def make_icon(playing: bool, size: int = 64) -> Image.Image:
-    """A round badge with three wave lines; teal while playing, grey otherwise."""
-    scale = 4  # draw large and downsample for smooth edges
-    s = size * scale
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    color = (0, 150, 136, 255) if playing else (110, 110, 110, 255)
-    d.ellipse((0, 0, s - 1, s - 1), fill=color)
-    w = s // 14
-    for r in (0.18, 0.31, 0.44):
-        rr = int(s * r)
-        box = (s // 2 - rr - s // 6, s // 2 - rr, s // 2 + rr - s // 6, s // 2 + rr)
-        d.arc(box, start=-50, end=50, fill=(255, 255, 255, 255), width=w)
-    d.ellipse(
-        (s // 3 - w, s // 2 - w, s // 3 + w, s // 2 + w), fill=(255, 255, 255, 255)
-    )
-    return img.resize((size, size), Image.LANCZOS)
-
-
-# ---- theme -----------------------------------------------------------------
-
-PALETTE = {
-    "dark": {"bg": "#1c1c1c", "card": "#2b2b2b", "text": "#ffffff",
-             "muted": "#9d9d9d", "track": "#454545", "accent": "#4cc2ff",
-             "ok": "#6ccb5f", "warn": "#fce100", "err": "#ff99a4"},
-    "light": {"bg": "#fafafa", "card": "#ffffff", "text": "#1a1a1a",
-              "muted": "#5f5f5f", "track": "#d6d6d6", "accent": "#005fb8",
-              "ok": "#0f7b0f", "warn": "#9d5d00", "err": "#c42b1c"},
-}
-
-
-def _system_theme() -> str:
-    try:
-        import darkdetect
-
-        return "dark" if (darkdetect.theme() or "").lower() == "dark" else "light"
-    except Exception:
-        return "light"
-
-
-def _title_bar(win: tk.Misc, dark: bool) -> None:
-    """Ask Windows 10/11 to draw the title bar dark or light."""
-    try:
-        import ctypes
-
-        win.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-        value = ctypes.c_int(1 if dark else 0)
-        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old builds)
-            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
-            ) == 0:
-                break
-    except Exception:
-        pass
-
-
-def _round_rect(c: tk.Canvas, x0, y0, x1, y1, r, **kw):
-    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
-           x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-    return c.create_polygon(pts, smooth=True, **kw)
-
-
-class VolumeOverlay:
-    """Rounded, always-on-top volume card shown above the taskbar."""
-
-    W, H = 320, 72
-    KEY = "#010203"  # colour made transparent, gives the card round corners
-
-    def __init__(self, root: tk.Tk) -> None:
-        self.win = tk.Toplevel(root)
-        self.win.withdraw()
-        self.win.overrideredirect(True)
-        self.win.attributes("-topmost", True)
-        try:
-            self.win.attributes("-transparentcolor", self.KEY)
-            self.win.attributes("-alpha", 0.96)
-        except tk.TclError:
-            pass
-        self.canvas = tk.Canvas(
-            self.win, width=self.W, height=self.H, bg=self.KEY, highlightthickness=0
-        )
-        self.canvas.pack()
-        self._job = None
-        self.theme = "dark"
-
-    def show(self, name: str, volume: float, muted: bool) -> None:
-        p = PALETTE[self.theme]
-        c = self.canvas
-        c.delete("all")
-        _round_rect(c, 1, 1, self.W - 1, self.H - 1, 14, fill=p["card"],
-                    outline=p["track"])
-        glyph = "\U0001F507" if muted or volume == 0 else "\U0001F50A"
-        c.create_text(24, self.H // 2, text=glyph, fill=p["text"],
-                      font=("Segoe UI Emoji", 15))
-        c.create_text(52, 24, text=name, anchor="w", fill=p["muted"],
-                      font=("Segoe UI", 9))
-        label = T["muted"] if muted else f"{volume:.0f}"
-        c.create_text(self.W - 18, self.H // 2 + 2, text=label, anchor="e",
-                      fill=p["text"], font=("Segoe UI Semibold", 14))
-        x0, x1, y = 52, self.W - 64, 46
-        c.create_line(x0, y, x1, y, fill=p["track"], width=4, capstyle="round")
-        if not muted and volume > 0:
-            c.create_line(x0, y, x0 + (x1 - x0) * volume / 100, y,
-                          fill=p["accent"], width=4, capstyle="round")
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
-        self.win.geometry(f"{self.W}x{self.H}+{(sw - self.W) // 2}+{sh - self.H - 110}")
-        self.win.deiconify()
-        self.win.lift()
-        if self._job:
-            self.win.after_cancel(self._job)
-        self._job = self.win.after(1500, self.win.withdraw)
-
-
 class App:
     def __init__(self) -> None:
         self.settings = _load_settings()
+        if "receiver" in self.settings and "receivers" not in self.settings:
+            self.settings["receivers"] = [self.settings.pop("receiver")]  # v0.1
         self.events: queue.Queue = queue.Queue()
         self.engine = Engine(lambda ev, data: self.events.put((ev, data)))
         self.receivers: list[tuple[str, str, str]] = []
+        self.selected: set[str] = set(self.settings.get("receivers", []))
         self.playing = False
+        self.link_states: dict[str, str] = {}
         self.told_about_tray = False
         self._volume_job = None
         self._quitting = False
         self._autoplay_done = False
         self._last_error = None
-        self._unmuted_volume = None  # set while the speaker is muted by the key
+        self._unmuted_volume = None  # set while the speakers are muted by the key
+        self._nowplaying_job = None
+        self._remote = None
+        self._remote_on = False
+        self.theme = "light"
 
         # If Ondina crashed while it had muted the PC, put the sound back.
         stale = self.settings.pop("muted_device_id", None)
@@ -303,9 +88,9 @@ class App:
         self.root = tk.Tk()
         self.root.title("Ondina")
         self.root.resizable(False, False)
-        self.root.minsize(380, 0)
+        self.root.minsize(400, 0)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
-        self._apply_theme(_system_theme())
+        self._apply_theme(system_theme())
         self._build_window()
         self.overlay = VolumeOverlay(self.root)
         self.overlay.theme = self.theme
@@ -324,7 +109,7 @@ class App:
         self._set_status(T["searching"])
         self.engine.refresh()
 
-    # ---- window -----------------------------------------------------------
+    # ---- theme --------------------------------------------------------------
 
     def _apply_theme(self, theme: str) -> None:
         import sv_ttk
@@ -343,6 +128,7 @@ class App:
         style = ttk.Style()
         style.configure("Title.TLabel", font=("Segoe UI Semibold", 17))
         style.configure("Caption.TLabel", font=("Segoe UI", 9), foreground=p["muted"])
+        style.configure("Section.TLabel", font=("Segoe UI Semibold", 10))
         style.configure("Status.TLabel", font=("Segoe UI", 9), foreground=p["muted"])
         style.configure("Value.TLabel", font=("Segoe UI Semibold", 11))
         style.configure("Big.Accent.TButton", font=("Segoe UI Semibold", 12),
@@ -352,7 +138,22 @@ class App:
             self.overlay.theme = theme
         if hasattr(self, "dot"):
             self._paint_dot()
-        _title_bar(self.root, theme == "dark")
+        title_bar(self.root, theme == "dark")
+
+    def _watch_theme(self) -> None:
+        """Follow Windows light/dark mode while running."""
+
+        def listen():
+            try:
+                import darkdetect
+
+                darkdetect.listener(lambda t: self.events.put(("theme", t)))
+            except Exception:
+                pass
+
+        threading.Thread(target=listen, name="theme", daemon=True).start()
+
+    # ---- window -----------------------------------------------------------
 
     def _build_window(self) -> None:
         self.root.columnconfigure(0, weight=1)
@@ -381,26 +182,23 @@ class App:
         self.dot = tk.Canvas(status_row, width=10, height=10, highlightthickness=0,
                              bd=0)
         self.dot.grid(row=0, column=0, padx=(1, 6))
-        self.status = ttk.Label(status_row, style="Status.TLabel", wraplength=290)
+        self.status = ttk.Label(status_row, style="Status.TLabel", wraplength=300)
         self.status.grid(row=0, column=1, sticky="w")
         ttk.Button(head, text="⟳", width=3, command=self.refresh).grid(
             row=0, column=2, rowspan=2, sticky="e")
 
-        # Speaker.
-        ttk.Label(outer, text=T["receiver"], style="Caption.TLabel").grid(
-            row=1, column=0, sticky="w", pady=(18, 4))
-        self.receiver_var = tk.StringVar(value=s.get("receiver", ""))
-        self.receiver_box = ttk.Combobox(
-            outer, textvariable=self.receiver_var, state="readonly",
-            font=("Segoe UI", 11))
-        self.receiver_box.grid(row=2, column=0, sticky="ew")
-        self.receiver_box.bind("<<ComboboxSelected>>", lambda _e: self._on_receiver())
+        # Speakers: one switch each, so several can play together.
+        ttk.Label(outer, text=T["receivers"], style="Caption.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(18, 2))
+        self.speaker_frame = ttk.Frame(outer)
+        self.speaker_frame.grid(row=2, column=0, sticky="ew")
+        self.speaker_vars: dict[str, tk.BooleanVar] = {}
 
         # Big play button.
         self.play_button = ttk.Button(
             outer, text=self._play_label(False), style="Big.Accent.TButton",
             command=self.toggle)
-        self.play_button.grid(row=3, column=0, sticky="ew", pady=(16, 14))
+        self.play_button.grid(row=3, column=0, sticky="ew", pady=(14, 14))
 
         # Volume.
         vol = ttk.Frame(outer)
@@ -423,61 +221,7 @@ class App:
         self.settings_button.grid(row=5, column=0, sticky="w", pady=(16, 0))
         self.settings_frame = ttk.Frame(outer)
         self.settings_frame.columnconfigure(0, weight=1)
-        sf = self.settings_frame
-
-        ttk.Label(sf, text=T["source"], style="Caption.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(10, 4))
-        sources = [T["default_source"]] + self.engine.output_devices()
-        self.source_var = tk.StringVar(value=s.get("source") or T["default_source"])
-        if self.source_var.get() not in sources:
-            self.source_var.set(T["default_source"])
-        ttk.Combobox(sf, textvariable=self.source_var, values=sources,
-                     state="readonly").grid(row=1, column=0, columnspan=2, sticky="ew")
-
-        ttk.Label(sf, text=T["latency"], style="Caption.TLabel").grid(
-            row=2, column=0, sticky="w", pady=(10, 4))
-        ttk.Label(sf, text=T["step"], style="Caption.TLabel").grid(
-            row=2, column=1, sticky="w", pady=(10, 4), padx=(12, 0))
-        self.latency_labels = []
-        for ms in LATENCIES:
-            key = "latency_low" if ms == LATENCIES[0] else (
-                "latency_safe" if ms == LATENCIES[-1] else "latency_fmt")
-            self.latency_labels.append(T[key].format(ms))
-        saved = s.get("latency", 500)
-        idx = LATENCIES.index(saved) if saved in LATENCIES else 1
-        self.latency_var = tk.StringVar(value=self.latency_labels[idx])
-        ttk.Combobox(sf, textvariable=self.latency_var, values=self.latency_labels,
-                     state="readonly").grid(row=3, column=0, sticky="ew")
-        self.step_var = tk.StringVar(value=str(s.get("volume_step", 5)))
-        step_box = ttk.Combobox(sf, textvariable=self.step_var,
-                                values=[str(x) for x in STEPS], state="readonly",
-                                width=5)
-        step_box.grid(row=3, column=1, sticky="w", padx=(12, 0))
-        step_box.bind("<<ComboboxSelected>>", lambda _e: self._save())
-
-        self.autoplay_var = tk.BooleanVar(value=s.get("autoplay", False))
-        self.mute_pc_var = tk.BooleanVar(value=s.get("mute_pc", True))
-        self.keys_var = tk.BooleanVar(value=s.get("volume_keys", True))
-        self.ctrl_alt_var = tk.BooleanVar(value=s.get("ctrl_alt", False))
-        try:
-            on_boot = winsys.autostart_enabled()
-        except Exception:
-            on_boot = False
-        self.autostart_var = tk.BooleanVar(value=on_boot)
-        switches = [
-            (T["mute_pc"], self.mute_pc_var, self._on_mute_option),
-            (T["keys"], self.keys_var, self._on_keys_option),
-            (T["ctrl_alt"], self.ctrl_alt_var, self._on_keys_option),
-            (T["autoplay"], self.autoplay_var, self._save),
-            (T["autostart"], self.autostart_var, self._on_autostart),
-        ]
-        for i, (text, var, cmd) in enumerate(switches):
-            ttk.Checkbutton(sf, text=text, variable=var, command=cmd,
-                            style="Switch.TCheckbutton").grid(
-                row=4 + i, column=0, columnspan=2, sticky="w",
-                pady=(12 if i == 0 else 4, 0))
-        ttk.Label(sf, text=f"Ondina {__version__}", style="Caption.TLabel").grid(
-            row=10, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        self._build_settings(self.settings_frame)
 
         self._icon_photo = None
         try:
@@ -487,6 +231,149 @@ class App:
             self.root.iconphoto(True, self._icon_photo)
         except Exception:
             pass
+        self._paint_dot()
+
+    def _build_settings(self, sf: ttk.Frame) -> None:
+        s = self.settings
+        row = 0
+
+        def section(title):
+            nonlocal row
+            ttk.Label(sf, text=title, style="Section.TLabel").grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=(14, 2))
+            row += 1
+
+        def caption(text, col=0, padx=0):
+            ttk.Label(sf, text=text, style="Caption.TLabel").grid(
+                row=row, column=col, sticky="w", pady=(6, 2), padx=(padx, 0))
+
+        def switch(text, var, cmd):
+            nonlocal row
+            ttk.Checkbutton(sf, text=text, variable=var, command=cmd,
+                            style="Switch.TCheckbutton").grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            row += 1
+
+        # -- Sound
+        section(T["sec_sound"])
+        caption(T["source"])
+        row += 1
+        self.source_var = tk.StringVar()
+        self.source_box = ttk.Combobox(sf, textvariable=self.source_var,
+                                       state="readonly",
+                                       postcommand=self._fill_sources)
+        self.source_box.grid(row=row, column=0, columnspan=2, sticky="ew")
+        self.source_box.bind("<<ComboboxSelected>>", lambda _e: self._on_source())
+        self._fill_sources()
+        if s.get("source_app"):
+            self.source_var.set(T["app_source"].format(s["source_app"]))
+        elif s.get("source") and s["source"] in self._source_values:
+            self.source_var.set(s["source"])
+        else:
+            self.source_var.set(T["default_source"])
+        row += 1
+        caption(T["latency"])
+        caption(T["step"], col=1, padx=12)
+        row += 1
+        self.latency_labels = []
+        for ms in LATENCIES:
+            key = "latency_low" if ms == LATENCIES[0] else (
+                "latency_safe" if ms == LATENCIES[-1] else "latency_fmt")
+            self.latency_labels.append(T[key].format(ms))
+        saved = s.get("latency", 500)
+        idx = LATENCIES.index(saved) if saved in LATENCIES else 1
+        self.latency_var = tk.StringVar(value=self.latency_labels[idx])
+        lat = ttk.Combobox(sf, textvariable=self.latency_var,
+                           values=self.latency_labels, state="readonly")
+        lat.grid(row=row, column=0, sticky="ew")
+        lat.bind("<<ComboboxSelected>>", lambda _e: self._save())
+        self.step_var = tk.StringVar(value=str(s.get("volume_step", 5)))
+        step_box = ttk.Combobox(sf, textvariable=self.step_var,
+                                values=[str(x) for x in STEPS], state="readonly",
+                                width=5)
+        step_box.grid(row=row, column=1, sticky="w", padx=(12, 0))
+        step_box.bind("<<ComboboxSelected>>", lambda _e: self._save())
+        row += 1
+        ttk.Button(sf, text=T["calibrate"], command=self.calibrate).grid(
+            row=row, column=0, sticky="w", pady=(8, 0))
+        row += 1
+
+        # -- Automatic
+        section(T["sec_auto"])
+        self.auto_connect_var = tk.BooleanVar(value=s.get("auto_connect", False))
+        switch(T["auto_connect"], self.auto_connect_var, self._on_auto)
+        caption(T["auto_release"])
+        row += 1
+        self.release_labels = [T["release_never"]] + [
+            T["release_min"].format(m) for m in RELEASE_MINUTES[1:]]
+        rel = s.get("auto_release_min", 0)
+        rel_idx = RELEASE_MINUTES.index(rel) if rel in RELEASE_MINUTES else 0
+        self.release_var = tk.StringVar(value=self.release_labels[rel_idx])
+        rel_box = ttk.Combobox(sf, textvariable=self.release_var,
+                               values=self.release_labels, state="readonly", width=10)
+        rel_box.grid(row=row, column=0, sticky="w")
+        rel_box.bind("<<ComboboxSelected>>", lambda _e: self._on_auto())
+        row += 1
+        self.autoplay_var = tk.BooleanVar(value=s.get("autoplay", False))
+        switch(T["autoplay"], self.autoplay_var, self._save)
+
+        # -- Keys and remote
+        section(T["sec_keys"])
+        self.keys_var = tk.BooleanVar(value=s.get("volume_keys", True))
+        self.ctrl_alt_var = tk.BooleanVar(value=s.get("ctrl_alt", False))
+        self.remote_var = tk.BooleanVar(value=s.get("remote", True))
+        self.nowplaying_var = tk.BooleanVar(value=s.get("nowplaying", True))
+        switch(T["keys"], self.keys_var, self._on_keys_option)
+        switch(T["ctrl_alt"], self.ctrl_alt_var, self._on_keys_option)
+        switch(T["remote"], self.remote_var, self._on_extras_option)
+        switch(T["nowplaying"], self.nowplaying_var, self._on_extras_option)
+
+        # -- System
+        section(T["sec_system"])
+        self.mute_pc_var = tk.BooleanVar(value=s.get("mute_pc", True))
+        switch(T["mute_pc"], self.mute_pc_var, self._on_mute_option)
+        try:
+            on_boot = winsys.autostart_enabled()
+        except Exception:
+            on_boot = False
+        self.autostart_var = tk.BooleanVar(value=on_boot)
+        switch(T["autostart"], self.autostart_var, self._on_autostart)
+        ttk.Label(sf, text=f"Ondina {__version__}", style="Caption.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="e", pady=(12, 0))
+
+    def _fill_sources(self) -> None:
+        values = [T["default_source"]] + self.engine.output_devices()
+        try:
+            apps = [name for _pid, name in winsys.audio_apps()]
+        except Exception:
+            apps = []
+        saved_app = self.settings.get("source_app")
+        if saved_app and saved_app not in apps:
+            apps.append(saved_app)
+        values += [T["app_source"].format(a) for a in apps]
+        self._source_values = values
+        self._app_by_label = {T["app_source"].format(a): a for a in apps}
+        self.source_box.configure(values=values)
+
+    def _rebuild_speakers(self) -> None:
+        for child in self.speaker_frame.winfo_children():
+            child.destroy()
+        names = [r[0] for r in self.receivers]
+        # Keep selected speakers that are not visible right now (e.g. off).
+        for name in sorted(self.selected - set(names)):
+            self.receivers.append((name, "", ""))
+        self.speaker_vars = {}
+        for i, (name, _addr, model) in enumerate(self.receivers):
+            var = tk.BooleanVar(value=name in self.selected)
+            self.speaker_vars[name] = var
+            text = f"{name}   ·   {model}" if model else name
+            ttk.Checkbutton(
+                self.speaker_frame, text=text, variable=var,
+                command=lambda n=name: self._on_speaker(n),
+            ).grid(row=i, column=0, sticky="w", pady=1)
+
+    def _set_status(self, text: str) -> None:
+        self.status.configure(text=text)
         self._paint_dot()
 
     def _play_label(self, active: bool) -> str:
@@ -505,8 +392,8 @@ class App:
         self.settings_button.configure(text=self._settings_label())
 
     def _paint_dot(self) -> None:
-        p = PALETTE[getattr(self, "theme", "light")]
-        state = self.engine.state if hasattr(self, "engine") else "idle"
+        p = PALETTE[self.theme]
+        state = self.engine.state
         color = {"playing": p["ok"], "connecting": p["warn"],
                  "waiting": p["warn"]}.get(state, p["muted"])
         if self._last_error and state == "idle":
@@ -514,29 +401,6 @@ class App:
         self.dot.configure(bg=ttk.Style().lookup("TFrame", "background") or p["bg"])
         self.dot.delete("all")
         self.dot.create_oval(1, 1, 9, 9, fill=color, outline=color)
-
-    def _on_receiver(self) -> None:
-        self._save()
-        if self.engine.active:
-            self.start()
-
-    def _set_status(self, text: str) -> None:
-        self.status.configure(text=text)
-        self._paint_dot()
-
-    def _watch_theme(self) -> None:
-        """Follow Windows light/dark mode while running."""
-        import threading
-
-        def listen():
-            try:
-                import darkdetect
-
-                darkdetect.listener(lambda t: self.events.put(("theme", t)))
-            except Exception:
-                pass
-
-        threading.Thread(target=listen, name="theme", daemon=True).start()
 
     def _show_volume(self) -> None:
         if self._unmuted_volume is not None:
@@ -557,15 +421,28 @@ class App:
         self.engine.set_volume(round(self.volume_var.get()))
         self._save()
 
+    # ---- settings -----------------------------------------------------------
+
     def _latency_ms(self) -> int:
         try:
             return LATENCIES[self.latency_labels.index(self.latency_var.get())]
         except ValueError:
             return 500
 
-    def _source_name(self):
-        name = self.source_var.get()
-        return None if name == T["default_source"] else name
+    def _release_min(self) -> int:
+        try:
+            return RELEASE_MINUTES[self.release_labels.index(self.release_var.get())]
+        except ValueError:
+            return 0
+
+    def _source(self) -> Source:
+        label = self.source_var.get()
+        app = self._app_by_label.get(label)
+        if app:
+            return Source(process_name=app)
+        if label == T["default_source"] or not label:
+            return Source()
+        return Source(device=label)
 
     def _step(self) -> int:
         try:
@@ -573,17 +450,37 @@ class App:
         except ValueError:
             return 5
 
+    def _selected_names(self) -> list[str]:
+        order = [r[0] for r in self.receivers]
+        return [n for n in order if n in self.selected] + sorted(
+            self.selected - set(order))
+
+    def _engine_settings(self) -> Settings:
+        return Settings(
+            receivers=self._selected_names(),
+            latency_ms=self._latency_ms(),
+            volume=round(self.volume_var.get()),
+            source=self._source(),
+            credentials=dict(self.settings.get("credentials", {})),
+        )
+
     def _save(self) -> None:
+        src = self._source()
         self.settings.update(
-            receiver=self.receiver_var.get(),
-            source=self._source_name() or "",
+            receivers=self._selected_names(),
+            source=src.device or "",
+            source_app=src.process_name or "",
             latency=self._latency_ms(),
             volume=round(self.volume_var.get()),
             autoplay=self.autoplay_var.get(),
+            auto_connect=self.auto_connect_var.get(),
+            auto_release_min=self._release_min(),
             mute_pc=self.mute_pc_var.get(),
             volume_keys=self.keys_var.get(),
             ctrl_alt=self.ctrl_alt_var.get(),
             volume_step=self._step(),
+            remote=self.remote_var.get(),
+            nowplaying=self.nowplaying_var.get(),
         )
         if self.pc_mute.active:
             self.settings["muted_device_id"] = self.pc_mute.device_id
@@ -591,7 +488,34 @@ class App:
             self.settings.pop("muted_device_id", None)
         _save_settings(self.settings)
 
-    # ---- options ------------------------------------------------------------
+    def _sync_auto(self) -> None:
+        self.engine.set_auto(
+            self._engine_settings(), self.auto_connect_var.get(), self._release_min()
+        )
+
+    def _on_auto(self) -> None:
+        self._save()
+        self._sync_auto()
+
+    def _on_source(self) -> None:
+        self._save()
+        self._sync_auto()
+        if self.engine.active:
+            self.start()  # restart with the new capture
+
+    def _on_speaker(self, name: str) -> None:
+        if self.speaker_vars[name].get():
+            self.selected.add(name)
+        else:
+            self.selected.discard(name)
+        self._save()
+        self._sync_auto()
+        if self.engine.active:
+            if self.selected:
+                self.start()
+            else:
+                self.engine.stop()
+        self.icon.update_menu()
 
     def _on_mute_option(self) -> None:
         self._apply_pc_mute()
@@ -602,6 +526,10 @@ class App:
         self.keys.active = self.playing and self.keys_var.get()
         self._save()
 
+    def _on_extras_option(self) -> None:
+        self._save()
+        self._apply_extras()
+
     def _on_autostart(self) -> None:
         try:
             winsys.set_autostart(self.autostart_var.get())
@@ -610,15 +538,42 @@ class App:
             self._set_status(T["autostart_failed"].format(ex))
 
     def _apply_pc_mute(self) -> None:
-        """Mute the captured output while playing (if wanted), else restore it."""
+        """Mute the PC output while playing (if wanted), else restore it."""
         try:
             if self.playing and self.mute_pc_var.get():
-                self.pc_mute.mute(self._source_name())
+                self.pc_mute.mute(self._source().device)
             else:
                 self.pc_mute.restore()
         except Exception as ex:
             self._set_status(T["mute_failed"].format(ex))
         self._save()
+
+    def _apply_extras(self) -> None:
+        """Start or stop the speaker remote and the song-title forwarder."""
+        want_remote = self.playing and self.remote_var.get()
+        if want_remote and not self._remote_on:
+            from .remote import RemoteControlServer
+
+            if self._remote is None:
+                self._remote = RemoteControlServer(
+                    lambda cmd: self.events.put(("remote", cmd)))
+            self.engine.run(self._remote.start())
+            self._remote_on = True
+        elif not want_remote and self._remote_on:
+            self.engine.run(self._remote.stop())
+            self._remote_on = False
+
+        want_title = self.playing and self.nowplaying_var.get()
+        if want_title and self._nowplaying_job is None:
+            from .nowplaying import watch
+
+            async def forward(track):
+                await self.engine._set_metadata(*track)
+
+            self._nowplaying_job = self.engine.run(watch(forward))
+        elif not want_title and self._nowplaying_job is not None:
+            self._nowplaying_job.cancel()
+            self._nowplaying_job = None
 
     # ---- actions (main thread) ---------------------------------------------
 
@@ -634,22 +589,20 @@ class App:
         self.start()
 
     def start(self) -> None:
-        receiver = self.receiver_var.get()
-        if not receiver:
+        if not self.selected:
             self._set_status(T["pick_first"])
             self.show()
             return
         self._unmuted_volume = None
         self._save()
-        self.engine.play(
-            receiver, self._latency_ms(), round(self.volume_var.get()), self._source_name()
-        )
+        self.engine.play(self._engine_settings())
 
-    def select_receiver(self, name: str) -> None:
-        self.receiver_var.set(name)
-        self._save()
-        if self.engine.active:
-            self.start()
+    def toggle_speaker(self, name: str) -> None:
+        var = self.speaker_vars.get(name)
+        if var is None:
+            return
+        var.set(not var.get())
+        self._on_speaker(name)
 
     def nudge_volume(self, delta: float) -> None:
         if self._unmuted_volume is not None:  # any volume key un-mutes
@@ -669,6 +622,10 @@ class App:
             self.engine.set_volume(round(self.volume_var.get()))
         self._show_volume()
 
+    def _active_names(self) -> str:
+        names = [n for n, st in self.link_states.items() if st == "playing"]
+        return ", ".join(names or self._selected_names()) or "Ondina"
+
     def on_key(self, action: str) -> None:
         if action == "up":
             self.nudge_volume(self._step())
@@ -676,11 +633,69 @@ class App:
             self.nudge_volume(-self._step())
         elif action == "mute":
             self.toggle_speaker_mute()
-        self.overlay.show(
-            self.engine.receiver_name or "Ondina",
-            self.volume_var.get(),
-            self._unmuted_volume is not None,
-        )
+        self.overlay.show(self._active_names(), self.volume_var.get(),
+                          self._unmuted_volume is not None)
+
+    def on_remote(self, command: str) -> None:
+        if command in ("volumeup", "volumedown", "mute"):
+            self.on_key({"volumeup": "up", "volumedown": "down"}.get(command, "mute"))
+        else:
+            winsys.press_media_key(command)
+
+    def calibrate(self) -> None:
+        names = self._selected_names()
+        if not names:
+            self._set_status(T["pick_first"])
+            return
+        from .calibrate import list_microphones
+
+        target = names[0]
+        dlg = tk.Toplevel(self.root)
+        dlg.title(T["cal_title"])
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        title_bar(dlg, self.theme == "dark")
+        f = ttk.Frame(dlg, padding=18)
+        f.grid(sticky="nsew")
+        ttk.Label(f, text=T["cal_intro"].format(target), wraplength=340,
+                  justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, text=T["cal_mic"], style="Caption.TLabel").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(12, 2))
+        try:
+            mics = list_microphones()
+        except Exception:
+            mics = []
+        mic_var = tk.StringVar(value=T["cal_default_mic"])
+        ttk.Combobox(f, textvariable=mic_var, values=[T["cal_default_mic"]] + mics,
+                     state="readonly", width=40).grid(row=2, column=0, columnspan=2,
+                                                      sticky="ew")
+
+        def go():
+            mic = None if mic_var.get() == T["cal_default_mic"] else mic_var.get()
+            dlg.destroy()
+            self._set_status(T["cal_running"])
+            self.engine.calibrate(target, mic, round(self.volume_var.get()))
+
+        ttk.Button(f, text=T["cal_cancel"], command=dlg.destroy).grid(
+            row=3, column=0, sticky="e", pady=(16, 0), padx=(0, 8))
+        ttk.Button(f, text=T["cal_start"], style="Accent.TButton", command=go).grid(
+            row=3, column=1, sticky="e", pady=(16, 0))
+        f.columnconfigure(0, weight=1)
+
+    def _ask_pairing(self, name: str) -> None:
+        if not messagebox.askyesno(T["pair_title"], T["pair_ask"].format(name),
+                                   parent=self.root):
+            return
+        fut = self.engine.begin_pairing(name)
+        fut.add_done_callback(
+            lambda f: self.events.put(("pair_ready", name))
+            if not f.exception() else None)
+
+    def _ask_pin(self, name: str) -> None:
+        pin = simpledialog.askstring(T["pair_title"], T["pair_pin"].format(name),
+                                     parent=self.root)
+        if pin and pin.strip().isdigit():
+            self.engine.finish_pairing(name, pin.strip())
 
     def show(self) -> None:
         self.root.deiconify()
@@ -700,8 +715,9 @@ class App:
         if self._quitting:
             return
         self._quitting = True
-        self.engine.shutdown()
         self.playing = False
+        self._apply_extras()
+        self.engine.shutdown()
         self._apply_pc_mute()  # restores the PC sound
         self.keys.stop()
         self.icon.stop()
@@ -719,7 +735,7 @@ class App:
         if not self._quitting:
             self.root.after(50, self._poll)
 
-    def _handle(self, ev: str, data) -> None:
+    def _handle(self, ev: str, data) -> None:  # noqa: C901 - a plain dispatcher
         if ev == "theme":
             theme = "dark" if str(data).lower() == "dark" else "light"
             if theme != self.theme:
@@ -727,59 +743,86 @@ class App:
         elif ev == "key":
             if self.playing:
                 self.on_key(data)
+        elif ev == "remote":
+            if self.playing:
+                self.on_remote(data)
         elif ev == "receivers":
-            self.receivers = data
-            names = [r[0] for r in data]
-            self.receiver_box.configure(values=names)
-            if not self.receiver_var.get() and names:
-                self.receiver_var.set(names[0])
+            self.receivers = list(data)
+            self._rebuild_speakers()
             if not self.engine.active:
                 self._set_status(
-                    T["found"].format(len(names)) if names else T["none_found"]
-                )
+                    T["found"].format(len(data)) if data else T["none_found"])
             self.icon.update_menu()
-            # Autoplay once at start; the engine retries if the speaker is
-            # not there yet (e.g. right after Windows starts).
-            if self.autoplay_var.get() and not self._autoplay_done:
+            if not self._autoplay_done:
                 self._autoplay_done = True
-                if self.receiver_var.get() and not self.engine.active:
+                self._sync_auto()
+                if self.autoplay_var.get() and self.selected and not self.engine.active:
                     self.start()
         elif ev == "state":
             state = data["state"]
-            name = data["receiver"]
+            self.link_states = data["receivers"]
+            names = ", ".join(data["receivers"]) or ", ".join(self._selected_names())
             self.playing = state == "playing"
             self.play_button.configure(text=self._play_label(state != "idle"))
             if state == "connecting":
-                self._set_status(T["connecting"].format(name))
+                self._last_error = None
+                self._set_status(T["connecting"].format(names))
             elif state == "waiting":
-                self._set_status(T["waiting"].format(name, data["retry_in"]))
+                self._set_status(T["waiting"].format(names, data["retry_in"]))
             elif state == "idle":
                 # Keep the reason on screen if the stream ended on its own.
                 self._set_status(self._last_error or T["idle"])
-            self._last_error = None if state != "idle" else self._last_error
             self._apply_pc_mute()
+            self._apply_extras()
             self.keys.active = self.playing and self.keys_var.get()
             self.icon.icon = make_icon(self.playing)
-            self.icon.title = f"Ondina · {name}" if self.playing else "Ondina"
+            self.icon.title = f"Ondina · {self._active_names()}" if self.playing \
+                else "Ondina"
             self.icon.update_menu()
         elif ev == "stats" and self.playing:
-            total = (data["pc_ms"] + data["receiver_ms"] + 70) / 1000
-            self._set_status(
-                T["playing"].format(self.engine.receiver_name, _seconds(total))
-            )
+            total = (data["pc_ms"] + data["receiver_ms"] + RENDER_MS) / 1000
+            self._set_status(T["playing"].format(self._active_names(), seconds(total)))
         elif ev == "volume":
             if self._unmuted_volume is None:
                 self.volume_var.set(data)
             self._show_volume()
-        elif ev == "error":
-            name = self.engine.receiver_name
-            if data in ("receiver_closed", "receiver_lost"):
-                msg = T[data].format(name)
+        elif ev == "auto":
+            self._set_status(T["auto_connected" if data == "connect"
+                               else "auto_released"])
+        elif ev == "pairing":
+            self._ask_pairing(data)
+        elif ev == "pair_ready":
+            self._ask_pin(data)
+        elif ev == "paired":
+            name, creds = data
+            self.settings.setdefault("credentials", {})[name] = creds
+            _save_settings(self.settings)
+            self._set_status(T["paired"].format(name))
+            self.start()
+        elif ev == "calibration":
+            results = data["results"]
+            if not results:
+                messagebox.showwarning(T["cal_title"], T["cal_failed"],
+                                       parent=self.root)
             else:
-                msg = T["error"].format(data)
+                total = (statistics.median(results) + PC_PART_MS) / 1000
+                messagebox.showinfo(
+                    T["cal_title"],
+                    T["cal_result"].format(seconds(total), len(results)),
+                    parent=self.root)
+            self._set_status(T["idle"])
+        elif ev == "error":
+            code, name = data
+            if code in ("receiver_closed", "receiver_lost", "pairing_failed"):
+                msg = T[code].format(name)
+            elif name:
+                msg = T["error_on"].format(name, code)
+            else:
+                msg = T["error"].format(code)
             self._set_status(msg)
             self._last_error = msg
-            if data == "receiver_closed" and not self.root.winfo_viewable():
+            self._paint_dot()
+            if code == "receiver_closed" and not self.root.winfo_viewable():
                 try:
                     self.icon.notify(msg, "Ondina")
                 except Exception:
@@ -794,34 +837,30 @@ class App:
         def play_text(_item):
             if self.engine.active:
                 return T["stop"]
-            name = self.receiver_var.get()
-            return T["play_on"].format(name) if name else T["play"]
+            names = ", ".join(self._selected_names())
+            return T["play_on"].format(names) if names else T["play"]
 
-        def chooser(n):
+        def toggler(n):
             # pystray decides how to call an action from its argument count, so
             # the closure must take no arguments (no default-arg tricks).
-            return lambda: self._later(self.select_receiver, n)
+            return lambda: self._later(self.toggle_speaker, n)
 
         def is_selected(n):
-            return lambda _item: self.receiver_var.get() == n
+            return lambda _item: n in self.selected
 
-        def receiver_items():
+        def speaker_items():
             for name, _addr, _model in self.receivers:
-                yield pystray.MenuItem(
-                    name, chooser(name), checked=is_selected(name), radio=True
-                )
+                yield pystray.MenuItem(name, toggler(name), checked=is_selected(name))
 
         return pystray.Menu(
             pystray.MenuItem(T["show"], lambda: self._later(self.show), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(play_text, lambda: self._later(self.toggle)),
-            pystray.MenuItem(T["choose"], pystray.Menu(receiver_items)),
+            pystray.MenuItem(T["choose"], pystray.Menu(speaker_items)),
             pystray.MenuItem(
-                T["vol_up"], lambda: self._later(self.nudge_volume, self._step())
-            ),
+                T["vol_up"], lambda: self._later(self.nudge_volume, self._step())),
             pystray.MenuItem(
-                T["vol_down"], lambda: self._later(self.nudge_volume, -self._step())
-            ),
+                T["vol_down"], lambda: self._later(self.nudge_volume, -self._step())),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(T["quit"], lambda: self._later(self.quit)),
         )
