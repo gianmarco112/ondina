@@ -221,6 +221,8 @@ RUN_VALUE = "Ondina"
 def autostart_command() -> str:
     """Command line that starts the GUI hidden, using this Python install."""
     exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):  # packaged Ondina.exe
+        return f'"{exe}" --hidden'
     pythonw = exe.with_name("pythonw.exe")
     if not pythonw.exists():
         pythonw = exe

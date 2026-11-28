@@ -37,16 +37,21 @@ Windows mixer ──WASAPI loopback──▶ miniaudio (→ 44.1 kHz s16) ──
   mDNS, so Apple Bonjour is not required), the AirPlay 2 / RAOP session, pairing-free
   "transient" authentication, and volume.
 
-Ondina adds two small hooks to pyatv: it lets `stream_file()` take a live source
-instead of a file, and it makes the receiver buffer configurable (pyatv uses a fixed
-1.5 s).
+Ondina adds a few small hooks to pyatv: it lets `stream_file()` take a live source
+instead of a file, makes the receiver buffer configurable (pyatv uses a fixed 1.5 s),
+keeps a handle on each session (to notice when a speaker closes it, and to update the
+song title mid-stream), and uses one DACP identity so speakers can send commands back.
 
 ## Install
 
-Requires Windows 10/11 and Python 3.10+.
+**Installer**: download `Ondina-<version>-setup.exe` from
+[Releases](https://github.com/gianmarco112/ondina/releases). It installs for your
+user only (no administrator rights). A portable zip is there too.
+
+**From source** (Windows 10/11, Python 3.10+):
 
 ```powershell
-git clone https://github.com/<you>/ondina
+git clone https://github.com/gianmarco112/ondina
 cd ondina
 python -m venv .venv
 .venv\Scripts\pip install -e .
@@ -61,10 +66,11 @@ ondina-gui              # window + icon next to the clock
 ondina-gui --hidden     # icon only (good for starting with Windows)
 ```
 
-Pick the speaker, the delay and the volume, then press **Play**. Closing the window
-keeps Ondina running next to the clock. Its icon turns teal while playing; click it to
-open the window again, or right-click it to play/stop, switch speaker, change the volume
-or quit. Ondina remembers your choices in `%APPDATA%\Ondina\settings.json`.
+Tick one or more speakers, then press **Play**: several speakers play together
+(multi-room). Closing the window keeps Ondina running next to the clock. Its icon turns
+teal while playing; click it to open the window again, or right-click it to play/stop,
+switch speakers on and off, change the volume or quit. Ondina remembers your choices in
+`%APPDATA%\Ondina\settings.json`.
 
 Options (in the window):
 
@@ -74,8 +80,17 @@ Options (in the window):
 | Volume keys control the speaker | On by default. While streaming, the keyboard volume keys (up, down, mute) change the AirPlay speaker instead of the PC, with a small on-screen bar. When nothing is streaming they work as usual. |
 | Also Ctrl+Alt+Up / Down / M | For keyboards without volume keys. |
 | Volume step | 2, 4, 5 or 10 per key press. |
-| Start playing when Ondina opens | Connects to the last speaker on start. |
+| Audio from | The whole PC (an output device), or **only one app** (for example Spotify) while notifications and calls stay on the PC. Single-app capture needs Windows 10 version 2004 or later. |
+| Connect when the PC plays sound | Ondina waits next to the clock and connects by itself as soon as something plays. |
+| Free the speakers after silence | After 2, 5, 10 or 30 minutes of silence Ondina disconnects, so an iPhone or another PC can use the speakers. With the option above, it reconnects at the next sound. |
+| Start playing when Ondina opens | Connects to the last speakers on start. |
+| Speaker controls | Tapping a HomePod (pause/play) or using next/previous on it controls the app playing on the PC, through the Windows media keys. |
+| Show the song title | The title, artist and album that Windows shows in its media controls (Spotify, YouTube in a browser, ...) are sent to the speakers, which show them in the Home app. |
+| Measure the delay | Plays 5 short clicks on the first selected speaker and times them with a microphone placed next to it. |
 | Start with Windows | Adds Ondina (hidden, in the tray) to your Windows sign-in apps. |
+
+**Apple TV**: if a speaker asks for a PIN, Ondina offers to pair: the PIN appears on the
+TV, you type it in Ondina once, and the pairing is remembered.
 
 If the speaker can't be found, or the connection drops (Wi-Fi hiccup, speaker
 restarting), Ondina keeps trying again after 2, 5, 10, 20 and then every 30 seconds.
@@ -150,13 +165,28 @@ add a matching audio delay in the video player.
   `AirPlay/550.10`, which is accepted.
 * **Sonos (AirPlay 2)**: discovered and should work (it accepts third-party senders),
   but not yet tested with Ondina.
-* **Apple TV**: usually refuses third-party senders unless "Allow access: Everyone"
-  is set and the device is paired; not supported yet.
+* **Apple TV**: refuses unknown senders; Ondina can now pair with a PIN (see above),
+  but this has not been tried on a real Apple TV yet.
+
+## Not yet tested on real devices
+
+Version 0.2 features were written and checked without playing any sound (unit tests
+with simulated speakers, a local test of the remote-control server, reading the
+Windows media session). These still need a real try:
+
+* multi-room on two speakers at once, and how well they stay in sync;
+* single-app capture;
+* speaker controls (does the HomePod send its commands to Ondina?);
+* the song title shown in the Home app;
+* Apple TV pairing;
+* the delay measurement with a microphone;
+* the installer built by GitHub Actions.
 
 ## Limitations and roadmap
 
-* No installer yet: install with pip (see above).
-* One receiver at a time (multi-room needs synchronised timing across receivers).
+* Multi-room sync is best effort: every speaker gets the same audio at the same moment
+  with the same buffer, but Ondina does not measure each speaker's own output delay, so
+  speakers of different makes can be a few tens of milliseconds apart.
 * No ALAC compression: audio is sent as uncompressed PCM (about 1.4 Mbit/s), which is
   fine on a home LAN.
 * No video. AirPlay screen mirroring uses Apple's FairPlay protection, and HomePods
@@ -178,16 +208,35 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 | pycaw, comtypes | MIT |
 | sv-ttk | MIT |
 | darkdetect | BSD-3-Clause |
+| winrt (pywinrt) | MIT |
+| psutil | BSD-3-Clause |
+
+Build tools only (not part of the source): PyInstaller (GPL-2.0 with an exception that
+allows distributing the built app under any licence) and Inno Setup (its own free
+licence).
 | Pillow | MIT-CMU (HPND) |
 | certifi (via requests) | MPL-2.0, unmodified |
 | everything else pulled in | MIT, BSD, Apache-2.0 or PSF |
 
 ## In italiano
 
-Ondina manda l'audio del PC Windows a un altoparlante AirPlay (HomePod, Sonos…) in
-tempo reale, con il volume regolabile da tastiera (`+` / `-`). È scritto da zero e
-non contiene codice di altri programmi. Avvio rapido:
-`ondina-gui` apre la finestra e mette l'icona vicino all'orologio. Durante lo
-streaming silenzia le casse del PC, i tasti del volume regolano l'altoparlante, si
-riconnette da solo se la connessione cade e può avviarsi con Windows;
-da riga di comando: `ondina list`, poi `ondina play "Camera Da Letto" --latency 500`.
+Ondina manda l'audio del PC Windows agli altoparlanti AirPlay (HomePod, Sonos…) in
+tempo reale. È scritto da zero e non contiene codice di altri programmi.
+
+- **Installazione**: scarica `Ondina-<versione>-setup.exe` dalle
+  [Releases](https://github.com/gianmarco112/ondina/releases) (non servono i permessi
+  di amministratore).
+- **Uso**: spunta uno o più altoparlanti e premi *Riproduci*; più altoparlanti suonano
+  insieme. Chiudendo la finestra Ondina resta vicino all'orologio.
+- **Mentre suona**: le casse del PC vengono silenziate, i tasti del volume regolano gli
+  altoparlanti, toccando l'HomePod metti in pausa o cambi brano sul PC, e il titolo del
+  brano compare nell'app Casa.
+- **Automatico**: può collegarsi da solo quando il PC riproduce audio, liberare gli
+  altoparlanti dopo un silenzio, riconnettersi se la connessione cade e avviarsi con
+  Windows.
+- **Altro**: audio di una sola app (es. solo Spotify), abbinamento con PIN per Apple TV,
+  misura del ritardo con il microfono.
+- Da riga di comando: `ondina list`, poi `ondina play "Camera Da Letto" --latency 500`.
+
+Le funzioni della versione 0.2 non sono ancora state provate con altoparlanti veri:
+vedi *Not yet tested on real devices*.

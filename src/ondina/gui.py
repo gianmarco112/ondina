@@ -871,9 +871,58 @@ class App:
         self.root.mainloop()
 
 
+def selftest() -> int:
+    """Check that every part loads (used on the packaged exe and in CI).
+
+    Opens no window, plays nothing and connects to nothing. Prints one line
+    per check and returns the number of failures.
+    """
+    import asyncio
+    import importlib
+
+    failures = 0
+
+    def check(label, fn):
+        nonlocal failures
+        try:
+            result = fn()
+            print(f"ok    {label}{'' if result is None else ': ' + str(result)}")
+        except Exception as ex:  # report and carry on
+            failures += 1
+            print(f"FAIL  {label}: {type(ex).__name__}: {ex}")
+
+    for mod in ("pyatv", "miniaudio", "pystray", "pycaw.utils", "sv_ttk",
+                "darkdetect", "zeroconf", "aiohttp", "ondina.engine",
+                "ondina.remote", "ondina.nowplaying", "ondina.calibrate",
+                "winrt.windows.media.control"):
+        check(f"import {mod}", lambda m=mod: importlib.import_module(m) and None)
+
+    def theme():
+        import sv_ttk
+
+        root = tk.Tk()
+        root.withdraw()
+        sv_ttk.set_theme("dark")
+        root.destroy()
+
+    check("window theme", theme)
+    check("output devices", lambda: len(Engine.output_devices()))
+    check("windows media session", lambda: asyncio.run(
+        importlib.import_module("ondina.nowplaying").current_track()) and "found")
+    check("autostart command", winsys.autostart_command)
+    print("selftest:", "passed" if not failures else f"{failures} failed")
+    return failures
+
+
 def main(argv=None) -> int:
-    start_hidden = "--hidden" in (argv if argv is not None else sys.argv[1:])
-    App().run(start_hidden=start_hidden)
+    args = argv if argv is not None else sys.argv[1:]
+    if "--selftest" in args:
+        if getattr(sys, "frozen", False) and sys.stdout is None:
+            # Windowed exe has no console: write the report next to it.
+            log = Path(sys.executable).with_name("selftest.log")
+            sys.stdout = sys.stderr = open(log, "w", encoding="utf-8")
+        return selftest()
+    App().run(start_hidden="--hidden" in args)
     return 0
 
 
