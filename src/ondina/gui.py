@@ -292,6 +292,24 @@ class App:
         else:
             self.source_var.set(T["default_source"])
         row += 1
+        caption(T["eq"])
+        row += 1
+        eq_frame = ttk.Frame(sf)
+        eq_frame.grid(row=row, column=0, columnspan=2, sticky="ew")
+        eq_frame.columnconfigure(1, weight=1)
+        saved_eq = s.get("eq", [0, 0, 0])
+        self.eq_vars = []
+        for i, key in enumerate(("eq_bass", "eq_mid", "eq_treble")):
+            ttk.Label(eq_frame, text=T[key], style="Caption.TLabel", width=8).grid(
+                row=i, column=0, sticky="w")
+            var = tk.DoubleVar(value=float(saved_eq[i]))
+            self.eq_vars.append(var)
+            ttk.Scale(eq_frame, from_=-12, to=12, variable=var,
+                      command=lambda _v, idx=i: self._on_eq(idx)).grid(
+                row=i, column=1, sticky="ew", padx=(0, 8))
+        ttk.Button(eq_frame, text=T["eq_flat"], style="Link.TButton",
+                   command=self._eq_flat).grid(row=0, column=2, rowspan=3, sticky="n")
+        row += 1
         caption(T["latency"])
         caption(T["step"], col=1, padx=12)
         row += 1
@@ -629,6 +647,23 @@ class App:
         self.gaming_var.set(not self.gaming_var.get())
         self._on_gaming()
 
+    def _eq_values(self) -> tuple:
+        return tuple(round(v.get(), 1) for v in self.eq_vars)
+
+    def _on_eq(self, _idx: int) -> None:
+        # Slider moved: apply at once, save once the user lets go (debounced).
+        eq = self._eq_values()
+        self.engine.set_eq(*eq)
+        if getattr(self, "_eq_job", None):
+            self.root.after_cancel(self._eq_job)
+        self._eq_job = self.root.after(400, self._save)
+
+    def _eq_flat(self) -> None:
+        for v in self.eq_vars:
+            v.set(0.0)
+        self.engine.set_eq(0.0, 0.0, 0.0)
+        self._save()
+
     def _release_min(self) -> int:
         try:
             return RELEASE_MINUTES[self.release_labels.index(self.release_var.get())]
@@ -658,6 +693,7 @@ class App:
     def _engine_settings(self) -> Settings:
         gaming = self.gaming_var.get()
         return Settings(
+            eq=self._eq_values(),
             receivers=self._selected_names(),
             latency_ms=self._gaming_latency_ms() if gaming else self._latency_ms(),
             gaming=gaming,
@@ -685,6 +721,7 @@ class App:
             nowplaying=self.nowplaying_var.get(),
             gaming=self.gaming_var.get(),
             gaming_latency=self._gaming_latency_ms(),
+            eq=list(self._eq_values()),
         )
         if self.pc_mute.active:
             self.settings["muted_device_id"] = self.pc_mute.device_id

@@ -35,6 +35,7 @@ from pyatv.support.rtsp import FRAMES_PER_PACKET
 
 from . import quality
 from .capture import LoopbackCapture, list_output_devices
+from .eq import Equalizer
 from .source import LiveSource
 from .streamer import (
     PairingRequired,
@@ -96,6 +97,7 @@ class Settings:
     source: Source = field(default_factory=Source)
     credentials: dict = field(default_factory=dict)  # receiver name -> creds
     gaming: bool = False  # lowest delay: small buffers everywhere
+    eq: tuple = (0.0, 0.0, 0.0)  # bass, middle, treble in dB
 
 
 # Gaming mode: capture every 5 ms and keep about two packets queued on the PC
@@ -133,6 +135,7 @@ class Engine:
         self._auto_task: Optional[asyncio.Task] = None
         self._pairing: dict = {}  # receiver name -> pyatv pairing handler
         self._metadata = ("", "", "")
+        self._eq = Equalizer()
         self._started_at = 0.0
 
     # ---- thread-safe API ------------------------------------------------
@@ -148,6 +151,11 @@ class Engine:
 
     def set_volume(self, pct: float) -> Future:
         return self._submit(self._set_volume(pct))
+
+    def set_eq(self, bass_db: float, mid_db: float, treble_db: float) -> None:
+        # Applied on the capture thread at the next block; no restart needed.
+        self._eq.set(bass_db, mid_db, treble_db)
+        self.settings.eq = self._eq.gains
 
     def set_metadata(self, title: str, artist: str, album: str) -> Future:
         return self._submit(self._set_metadata(title, artist, album))
@@ -193,6 +201,7 @@ class Engine:
 
     def _on_pcm(self, pcm: bytes) -> None:
         """Capture thread: detect sound and feed every link."""
+        pcm = self._eq.process(pcm)  # no-op unless an equaliser band is moved
         samples = array.array("h", pcm)
         if samples:
             peak = max(max(samples), -min(samples))
@@ -285,6 +294,7 @@ class Engine:
             raise LookupError("no speaker selected")
         self.settings = settings
         self.volume = settings.volume
+        self._eq.set(*settings.eq)
         self._started_at = time.monotonic()
         set_receiver_latency(settings.latency_ms, SAMPLE_RATE)
         self._ensure_capture(settings.source)

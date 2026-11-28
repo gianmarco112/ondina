@@ -38,6 +38,8 @@ dependencies = [
     "winrt-Windows.Foundation.Collections>=2",
     # Finding a process by name for single-app capture (also a pycaw dependency).
     "psutil>=5",
+    # Three-band equaliser (FIR filter).
+    "numpy>=1.26",
 ]
 
 [project.scripts]
