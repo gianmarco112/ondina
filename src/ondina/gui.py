@@ -306,7 +306,7 @@ class App:
         lat = ttk.Combobox(sf, textvariable=self.latency_var,
                            values=self.latency_labels, state="readonly")
         lat.grid(row=row, column=0, sticky="ew")
-        lat.bind("<<ComboboxSelected>>", lambda _e: self._save())
+        lat.bind("<<ComboboxSelected>>", lambda _e: self._on_auto())  # saves + syncs engine
         self.step_var = tk.StringVar(value=str(s.get("volume_step", 5)))
         step_box = ttk.Combobox(sf, textvariable=self.step_var,
                                 values=[str(x) for x in STEPS], state="readonly",
