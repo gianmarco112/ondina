@@ -241,6 +241,8 @@ class App:
         self.settings_frame = ttk.Frame(outer)
         self.settings_frame.columnconfigure(0, weight=1)
         self._build_settings(self.settings_frame)
+        if len(self.selected) == 1:
+            self._apply_profile(next(iter(self.selected)))
 
         self._icon_photo = None
         try:
@@ -647,6 +649,36 @@ class App:
         self.gaming_var.set(not self.gaming_var.get())
         self._on_gaming()
 
+    # ---- per-speaker settings ------------------------------------------------
+
+    def _profile_values(self) -> dict:
+        return {
+            "latency": self._latency_ms(),
+            "volume": round(self.volume_var.get()),
+            "eq": list(self._eq_values()),
+            "gaming": bool(self.gaming_var.get()),
+            "gaming_latency": self._gaming_latency_ms(),
+        }
+
+    def _apply_profile(self, name: str) -> bool:
+        """Show the settings remembered for this speaker; False if it has none."""
+        profile = self.settings.get("devices", {}).get(name)
+        if not profile:
+            return False
+        lat = profile.get("latency", 500)
+        if lat in LATENCIES:
+            self.latency_var.set(self.latency_labels[LATENCIES.index(lat)])
+        g_lat = profile.get("gaming_latency", 100)
+        if g_lat in GAMING_LATENCIES:
+            self.gaming_latency_var.set(self.gaming_labels[GAMING_LATENCIES.index(g_lat)])
+        self.gaming_var.set(bool(profile.get("gaming", False)))
+        self.volume_var.set(float(profile.get("volume", 10)))
+        for var, value in zip(self.eq_vars, profile.get("eq", [0, 0, 0])):
+            var.set(float(value))
+        self._show_volume()
+        self._show_gaming_hint()
+        return True
+
     def _eq_values(self) -> tuple:
         return tuple(round(v.get(), 1) for v in self.eq_vars)
 
@@ -723,6 +755,9 @@ class App:
             gaming_latency=self._gaming_latency_ms(),
             eq=list(self._eq_values()),
         )
+        names = self._selected_names()
+        if len(names) == 1:
+            self.settings.setdefault("devices", {})[names[0]] = self._profile_values()
         if self.pc_mute.active:
             self.settings["muted_device_id"] = self.pc_mute.device_id
         else:
@@ -749,6 +784,10 @@ class App:
             self.selected.add(name)
         else:
             self.selected.discard(name)
+        if len(self.selected) == 1:
+            # Show that speaker's own settings. Applied before _save, so the
+            # previous speaker's values are not written into this one.
+            self._apply_profile(next(iter(self.selected)))
         self._save()
         self._sync_auto()
         if self.engine.active:
