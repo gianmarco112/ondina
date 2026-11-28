@@ -120,10 +120,101 @@ def _install_hooks() -> None:
             for stream in body["streams"]:
                 if "latencyMin" in stream:
                     stream["latencyMin"] = min(stream["latencyMin"], _latency_frames)
+        if isinstance(body, dict) and isinstance(body.get("streams"), list):
+            if _uses_alac(self.connection.remote_ip):
+                for stream in body["streams"]:
+                    if stream.get("ct") == CT_PCM:
+                        stream["ct"] = CT_ALAC
+                        stream["audioFormat"] = FORMAT_ALAC_44100_16_2
         return await original_rtsp_setup(self, headers=headers, body=body)
 
     _rtsp.RtspSession.setup = rtsp_setup
+
+    # 8. ALAC for speakers that do not take raw PCM (Sonos, for example): wrap
+    #    each packet in an uncompressed ALAC frame before it is encrypted.
+    from pyatv.protocols.raop.protocols import airplayv2 as _ap2
+
+    from . import alac
+
+    original_send = _ap2.AirPlayV2.send_audio_packet
+
+    async def send_audio_packet(self, transport, rtp_header, audio):
+        if _uses_alac(self.rtsp.connection.remote_ip):
+            audio = alac.encode(audio)
+        return await original_send(self, transport, rtp_header, audio)
+
+    _ap2.AirPlayV2.send_audio_packet = send_audio_packet
     _raop._ondina_hooked = True
+
+
+# AirPlay 2 audio formats: "ct" (compression type) and audioFormat bit flags.
+CT_PCM, CT_ALAC = 1, 2
+FORMAT_PCM_44100_16_2 = 1 << 11
+FORMAT_ALAC_44100_16_2 = 1 << 18
+
+_alac_addresses: set[str] = set()
+
+
+def _uses_alac(address: str) -> bool:
+    return address in _alac_addresses
+
+
+def pick_format(info: dict) -> str:
+    """'pcm' or 'alac' for a speaker, from its /info card.
+
+    Realtime streams are announced either as a bit mask
+    (supportedFormats.audioStream) or as a list of bit numbers
+    (supportedAudioFormatsExtended.audioStream). Prefer PCM when offered.
+    """
+    bits: set[int] = set()
+    mask = (info.get("supportedFormats") or {}).get("audioStream")
+    if isinstance(mask, int) and mask > 0:
+        bits |= {b for b in range(64) if mask >> b & 1}
+    extended = (info.get("supportedAudioFormatsExtended") or {}).get("audioStream")
+    if isinstance(extended, list):
+        bits |= {b for b in extended if isinstance(b, int)}
+    if not bits or 11 in bits:
+        return "pcm"  # nothing announced: keep pyatv's default
+    if 18 in bits:
+        return "alac"
+    return "pcm"
+
+
+async def read_info(address: str, port: int = 7000, timeout: float = 4.0) -> dict:
+    """The speaker's /info card (capabilities); plays nothing."""
+    import plistlib
+
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(address, port), timeout)
+    try:
+        writer.write(b"GET /info RTSP/1.0\r\nCSeq: 0\r\n"
+                     b"User-Agent: AirPlay/550.10\r\n\r\n")
+        await writer.drain()
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
+        length = 0
+        for line in head.split(b"\r\n"):
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":", 1)[1])
+        body = await asyncio.wait_for(reader.readexactly(length), timeout)
+        return plistlib.loads(body) if body else {}
+    finally:
+        writer.close()
+
+
+async def choose_format(conf) -> str:
+    """Look up the speaker's formats and remember whether it needs ALAC."""
+    address = str(conf.address)
+    port = next((s.port for s in conf.services if s.protocol.name == "RAOP"), 7000)
+    try:
+        fmt = pick_format(await read_info(address, port))
+    except Exception:  # no /info: keep the default
+        _LOGGER.debug("Reading /info from %s failed", address, exc_info=True)
+        fmt = "pcm"
+    if fmt == "alac":
+        _alac_addresses.add(address)
+    else:
+        _alac_addresses.discard(address)
+    return fmt
 
 
 def set_receiver_latency(ms: int, sample_rate: int = 44100) -> None:
@@ -198,6 +289,7 @@ class RaopSession:
 
     async def connect(self) -> None:
         _install_hooks()
+        self.audio_format = await choose_format(self.conf)
         loop = asyncio.get_running_loop()
         # Only RAOP: the AirPlay remote-control channel is refused by HomePods
         # for unpaired clients and is not needed for audio.
