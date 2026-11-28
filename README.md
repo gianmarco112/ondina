@@ -110,6 +110,9 @@ held and no packet had to be resent. Measured with a microphone next to it
 | --- | --- | --- |
 | Normal | 250 ms | 0.50 s |
 | Gaming | 100 ms | 0.25 s |
+| Gaming | 50 ms | 0.15 s, but only 3 of 5 clicks heard: late packets are dropped |
+
+So 100 ms is the default; 50 ms is offered but marked unstable.
 
 Expect about 0.25 s in total in gaming mode (PC + buffer + the HomePod's own output),
 not the 20–30 ms of a wired headset: AirPlay is built for music, not games. Fine for

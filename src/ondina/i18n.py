@@ -43,6 +43,8 @@ _TEXT = {
         "gaming_weak": "The connection with {} is not steady enough for gaming mode: "
         "you may hear dropouts.",
         "gaming_off": "Turn gaming mode off",
+        "gaming_unstable": "{} ms (unstable: may drop audio)",
+        "gaming_recommended": " (recommended)",
         "linktest": "Test the connection…",
         "lt_title": "Connection test",
         "lt_intro": "Checks the network path to the selected speakers: 20 pings and "
@@ -155,6 +157,8 @@ _TEXT = {
         "gaming_weak": "La connessione con {} non è abbastanza stabile per la modalità "
         "gioco: potresti sentire delle interruzioni.",
         "gaming_off": "Disattiva la modalità gioco",
+        "gaming_unstable": "{} ms (instabile: può perdere audio)",
+        "gaming_recommended": " (consigliato)",
         "linktest": "Test della connessione…",
         "lt_title": "Test della connessione",
         "lt_intro": "Controlla la rete verso gli altoparlanti selezionati: 20 ping e "

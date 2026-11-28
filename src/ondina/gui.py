@@ -316,7 +316,10 @@ class App:
         row += 1
         caption(T["gaming_latency"])
         row += 1
-        self.gaming_labels = [f"{ms} ms" for ms in GAMING_LATENCIES]
+        self.gaming_labels = [
+            T["gaming_unstable"].format(ms) if ms == 50 else
+            T["latency_fmt"].format(ms) + (T["gaming_recommended"] if ms == 100 else "")
+            for ms in GAMING_LATENCIES]
         g_saved = s.get("gaming_latency", 100)
         g_idx = GAMING_LATENCIES.index(g_saved) if g_saved in GAMING_LATENCIES else 1
         self.gaming_latency_var = tk.StringVar(value=self.gaming_labels[g_idx])
