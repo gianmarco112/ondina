@@ -98,10 +98,13 @@ class Settings:
     gaming: bool = False  # lowest delay: small buffers everywhere
 
 
-# Gaming mode: capture every 5 ms and keep only 5 ms queued on the PC (normal
-# mode: 10 ms and 20 ms). The receiver buffer comes from Settings.latency_ms.
+# Gaming mode: capture every 5 ms and keep about two packets queued on the PC
+# (normal mode: 10 ms capture, 20 ms queue). pyatv takes audio in packets of
+# 352 frames (8 ms): a queue smaller than that runs dry all the time and the
+# stream fills the gaps with silence, which is heard as constant dropouts.
+# The receiver buffer comes from Settings.latency_ms.
 CAPTURE_MS = {False: 10, True: 5}
-PC_BUFFER_MS = {False: (20, 80), True: (5, 25)}  # (target, max)
+PC_BUFFER_MS = {False: (20, 80), True: (16, 40)}  # (target, max)
 
 
 class Engine:

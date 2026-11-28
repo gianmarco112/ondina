@@ -31,7 +31,7 @@ LATENCIES = [250, 500, 1000, 1500]
 STEPS = [2, 4, 5, 10]
 RELEASE_MINUTES = [0, 2, 5, 10, 30]
 GAMING_LATENCIES = [50, 100, 150]  # experimental: below AirPlay's usual 250 ms
-GAMING_PC_MS = 15  # capture 5 ms + PC buffer about 10 ms in gaming mode
+GAMING_PC_MS = 25  # capture 5 ms + PC buffer about 20 ms in gaming mode
 PC_PART_MS = 45  # capture + jitter buffer, measured; added to calibration
 RENDER_MS = 70  # HomePod output delay it reports (arrivalToRenderLatencyMs)
 

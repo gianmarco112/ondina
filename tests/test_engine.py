@@ -212,7 +212,7 @@ def test_gaming_mode_uses_small_buffers_and_fast_capture(engine):
     assert wait_for(lambda: engine.state == "playing" and engine._feeds)
     assert engine._capture.period_ms == 5
     src = engine._feeds[0]
-    assert src._target == int(44100 * 5 / 1000) * 4
+    assert src._target >= 352 * 4  # never less than one 8 ms packet
     engine.stop().result(5)
     engine.play(settings("Bedroom")).result(5)  # back to normal mode
     assert wait_for(lambda: engine.state == "playing")
@@ -237,3 +237,33 @@ def test_gaming_mode_warns_only_on_weak_link(engine, monkeypatch):
         mon.add_rtt(150)
         time.sleep(0.1)
     assert [d for ev, d in engine.events if ev == "advice"]
+
+
+def test_gaming_buffer_does_not_run_dry():
+    """Capture every 5 ms, pyatv reads 8 ms packets: no silence once primed."""
+    import asyncio
+
+    from ondina.source import LiveSource
+
+    target, most = eng.PC_BUFFER_MS[True]
+
+    async def run():
+        src = LiveSource(44100, 2, target_ms=target, max_ms=most)
+        block = array.array("h", [1000] * 440).tobytes()  # 220 stereo frames = 5 ms
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+
+        async def writer():
+            for n in range(1, 600):
+                await asyncio.sleep(max(0, t0 + n * 0.005 - loop.time()))
+                src.write(block)
+
+        async def reader():
+            for n in range(1, 360):
+                await asyncio.sleep(max(0, t0 + n * 352 / 44100 - loop.time()))
+                await src.readframes(352)
+
+        await asyncio.gather(writer(), reader())
+        return src.stats.underruns
+
+    assert asyncio.run(run()) <= 3  # only while first filling up
