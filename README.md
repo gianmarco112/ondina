@@ -48,6 +48,7 @@ The window follows the Windows light/dark setting.
 | 🔊 Multi-room streaming (best-effort sync) | ⚡ Automatic connection and reconnection |
 | 🎮 Experimental low-latency gaming mode | 🎵 Media metadata and speaker controls |
 | 📶 Connection quality and delay measurement | 🖥️ Windows light/dark theme |
+| 🎚️ Three-band equaliser (bass, middle, treble) | 💾 Settings remembered per speaker |
 
 ## Install
 
@@ -56,6 +57,18 @@ The window follows the Windows light/dark setting.
 Download `Ondina-<version>-setup.exe` from
 [Releases](https://github.com/gianmarco112/ondina/releases). It installs for your
 user only (no administrator rights). A portable zip is there too.
+
+> [!WARNING]
+> **Windows SmartScreen message on first run.** Ondina's installer is not
+> code-signed yet, so Windows shows a blue window:
+>
+> *"Windows protected your PC — Microsoft Defender SmartScreen prevented an
+> unrecognized app from starting. Running this app might put your PC at risk."*
+>
+> This is expected for new, unsigned apps. To continue, click **More info**, check
+> that the app is `Ondina-…-setup.exe`, then click **Run anyway**. The source code and
+> the build that produced the installer are public: the installer is made by
+> [GitHub Actions](https://github.com/gianmarco112/ondina/actions) from this repository.
 
 ### From source
 
@@ -253,8 +266,9 @@ add a matching audio delay in the video player.
 * **HomePod / HomePod mini (27.x)**: works, no pairing needed. Recent HomePod software
   refuses senders whose RTSP User-Agent is not Apple-like; pyatv identifies itself as
   `AirPlay/550.10`, which is accepted.
-* **Sonos (AirPlay 2)**: discovered and should work (it accepts third-party senders),
-  but not yet tested with Ondina.
+* **Sonos (AirPlay 2)**: works. Sonos speakers do not accept raw PCM, only ALAC or
+  AAC, so Ondina reads each speaker's capabilities (`/info`) and sends Apple Lossless
+  (uncompressed ALAC frames) where needed. Heard on a Symfonisk/Sonos table lamp.
 * **Apple TV**: refuses unknown senders; Ondina can now pair with a PIN (see above),
   but this has not been tried on a real Apple TV yet.
 
@@ -263,27 +277,27 @@ add a matching audio delay in the video player.
 > [!IMPORTANT]
 > The features below are not fully validated on physical devices.
 
-Version 0.2 features were written and checked without playing any sound (unit tests
-with simulated speakers, a local test of the remote-control server, reading the
-Windows media session). These still need a real try:
+Tried on real devices so far: streaming to a HomePod mini and a Sonos table lamp,
+volume keys, gaming mode and the delay measurement (see the table above), the quick
+connection test. These were written and checked without playing sound (unit tests
+with simulated speakers), and still need a real try:
 
 * multi-room on two speakers at once, and how well they stay in sync;
 * single-app capture;
 * speaker controls (does the HomePod send its commands to Ondina?);
 * the song title shown in the Home app;
+* the equaliser, heard on a speaker;
 * Apple TV pairing;
-* the delay measurement with a microphone;
 * the installer built by GitHub Actions;
-* the live quality bars and the deep connection test (the quick test was run on a real
-  HomePod mini: 0 % loss, 4 ms median, 3 bars, 250 ms suggested).
+* the live quality bars and the deep connection test.
 
 ## Limitations and roadmap
 
 * Multi-room sync is best effort: every speaker gets the same audio at the same moment
   with the same buffer, but Ondina does not measure each speaker's own output delay, so
   speakers of different makes can be a few tens of milliseconds apart.
-* No ALAC compression: audio is sent as uncompressed PCM (about 1.4 Mbit/s), which is
-  fine on a home LAN.
+* No real compression: audio is sent as raw PCM, or as ALAC frames that carry the
+  samples uncompressed (about 1.4 Mbit/s either way), which is fine on a home LAN.
 * No video. AirPlay screen mirroring uses Apple's FairPlay protection, and HomePods
   have no screen. Sending a video *URL* to an Apple TV would be a separate feature, and
   it depends on the Apple TV accepting the sender.
@@ -303,13 +317,14 @@ Windows media session). These still need a real try:
   not fit small screens. Needs scrolling or tabs.
 * **No log file.** Nothing to look at when something fails on another PC. Add a log in
   `%APPDATA%\Ondina` and an "Open log" button.
-* **Unsigned exe.** Windows SmartScreen warns "unknown app" on first run. Options: a
-  code-signing certificate, or SignPath Foundation's free signing for open-source
-  projects. Until then the README should explain *More info → Run anyway*.
+* **Unsigned exe.** Windows SmartScreen warns on first run (see [Install](#install)
+  for what to click). Options: a code-signing certificate, or SignPath Foundation's
+  free signing for open-source projects.
 
 ### Planned
 
-* Volume per speaker in multi-room.
+* Volume per speaker in multi-room (today each speaker remembers its own settings,
+  but several speakers playing together share one volume).
 * Delay offset per speaker, to line up different makes.
 * Delay measurement that suggests the best setting instead of only showing a number.
 * Update check against GitHub Releases.
@@ -349,6 +364,11 @@ tempo reale. È scritto da zero e non contiene codice di altri programmi.
 - **Installazione**: scarica `Ondina-<versione>-setup.exe` dalle
   [Releases](https://github.com/gianmarco112/ondina/releases) (non servono i permessi
   di amministratore).
+- **Avviso di Windows al primo avvio**: l'installer non è ancora firmato, quindi
+  compare la finestra blu *"Windows ha protetto il PC — Microsoft Defender SmartScreen
+  ha impedito l'avvio di un'app non riconosciuta"*. È normale per le app nuove non
+  firmate: clicca **Ulteriori informazioni**, controlla che il file sia
+  `Ondina-…-setup.exe` e poi **Esegui comunque**.
 - **Uso**: spunta uno o più altoparlanti e premi *Riproduci*; più altoparlanti suonano
   insieme. Chiudendo la finestra Ondina resta vicino all'orologio.
 - **Mentre suona**: le casse del PC vengono silenziate, i tasti del volume regolano gli
@@ -357,12 +377,14 @@ tempo reale. È scritto da zero e non contiene codice di altri programmi.
 - **Automatico**: può collegarsi da solo quando il PC riproduce audio, liberare gli
   altoparlanti dopo un silenzio, riconnettersi se la connessione cade e avviarsi con
   Windows.
-- **Altro**: audio di una sola app (es. solo Spotify), abbinamento con PIN per Apple TV,
-  misura del ritardo con il microfono.
+- **Altro**: audio di una sola app (es. solo Spotify), equalizzatore a tre bande,
+  impostazioni ricordate per ogni altoparlante, modalità gioco a basso ritardo,
+  abbinamento con PIN per Apple TV, misura del ritardo con il microfono.
+- **Sonos**: funziona; Ondina invia ALAC agli altoparlanti che non accettano PCM.
 - Da riga di comando: `ondina list`, poi `ondina play "Camera Da Letto" --latency 500`.
 
-Le funzioni della versione 0.2 non sono ancora state provate con altoparlanti veri:
-vedi *Not yet tested on real devices*.
+Alcune funzioni non sono ancora state provate con altoparlanti veri: vedi
+*Not yet tested on real devices*.
 
 ---
 

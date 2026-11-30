@@ -35,8 +35,9 @@ jobs:
         run: |
           $p = Start-Process dist\Ondina\Ondina.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content dist\Ondina\selftest.log
-          # The media-session check can fail on a headless runner; imports must not.
-          $bad = Select-String -Path dist\Ondina\selftest.log -Pattern "FAIL  (import|window)" -Quiet
+          # Window, audio-device and media-session checks can fail on a runner with
+          # no desktop or sound card; imports must not.
+          $bad = Select-String -Path dist\Ondina\selftest.log -Pattern "FAIL  import" -Quiet
           Remove-Item dist\Ondina\selftest.log
           if ($bad) { exit 1 }
 
@@ -66,4 +67,5 @@ jobs:
           files: |
             dist/*-setup.exe
             dist/Ondina-portable.zip
+          body_path: docs/release-notes/${{ github.ref_name }}.md
           generate_release_notes: true
