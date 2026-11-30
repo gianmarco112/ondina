@@ -1,24 +1,72 @@
-# Ondina
+<div align="center">
 
-Stream what your Windows PC is playing to an AirPlay speaker (HomePod, HomePod mini,
-Sonos and other AirPlay receivers), live, with volume control.
+<img src="https://capsule-render.vercel.app/api?type=waving&amp;color=0:0F766E,100:38BDF8&amp;height=180&amp;section=header&amp;text=Ondina&amp;fontSize=65&amp;fontColor=FFFFFF&amp;fontAlignY=42" alt="Ondina" width="100%">
 
-Ondina is an independent open-source project written from scratch. It is not
-affiliated with Apple, and it contains no code or assets from any other AirPlay
-sender. AirPlay and HomePod are trademarks of Apple Inc.
+<h3>Your Windows audio. Your AirPlay speakers.</h3>
 
-> Status: working prototype. Tested by ear on Windows 11 with a HomePod mini running
-> software 27.2.1.
+Stream everything your PC plays to HomePod, HomePod mini and other AirPlay receivers, live, with volume control.
 
-<p>
-  <img src="docs/window-dark.png" alt="Ondina window, dark theme, settings open" width="300">
-  <img src="docs/window-light.png" alt="Ondina window, light theme" width="300">
+[![Download Ondina](https://img.shields.io/badge/Download-Ondina-0F766E?style=for-the-badge&logo=github&logoColor=white)](https://github.com/gianmarco112/ondina/releases)
+
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square)](#install)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#install)
+[![License](https://img.shields.io/badge/License-MIT-0D9488?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/gianmarco112/ondina?style=flat-square&color=0D9488)](https://github.com/gianmarco112/ondina/releases)
+
+[Features](#features) · [Install](#install) · [Usage](#use) · [Latency](#latency) · [Compatibility](#compatibility-notes) · [Italiano](#in-italiano)
+
+</div>
+
+> [!NOTE]
+> **Working prototype.** Tested by ear on Windows 11 with a HomePod mini running software 27.2.1. Some features still require [real-device testing](#not-yet-tested-on-real-devices).
+
+## Preview
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/window-dark.png" alt="Ondina window, dark theme, settings open" width="300"></td>
+    <td align="center" width="50%"><img src="docs/window-light.png" alt="Ondina window, light theme" width="300"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Dark mode</b></td>
+    <td align="center"><b>Light mode</b></td>
+  </tr>
+</table>
+
+The window follows the Windows light/dark setting.
+
+<p align="center">
+  <img src="docs/volume-overlay.png" alt="On-screen volume bar" width="280"><br>
+  <sub>On-screen volume controls while streaming</sub>
 </p>
 
-The window follows the Windows light/dark setting. While streaming, the keyboard volume
-keys show this bar:
+## Features
 
-<img src="docs/volume-overlay.png" alt="On-screen volume bar" width="280">
+| Audio | Everyday use |
+| :--- | :--- |
+| 🎧 Whole-PC or single-app audio capture | 🎛️ Keyboard volume controls and tray icon |
+| 🔊 Multi-room streaming (best-effort sync) | ⚡ Automatic connection and reconnection |
+| 🎮 Experimental low-latency gaming mode | 🎵 Media metadata and speaker controls |
+| 📶 Connection quality and delay measurement | 🖥️ Windows light/dark theme |
+
+## Install
+
+### Installer
+
+Download `Ondina-<version>-setup.exe` from
+[Releases](https://github.com/gianmarco112/ondina/releases). It installs for your
+user only (no administrator rights). A portable zip is there too.
+
+### From source
+
+Windows 10/11 · Python 3.10+
+
+```powershell
+git clone https://github.com/gianmarco112/ondina
+cd ondina
+python -m venv .venv
+.venv\Scripts\pip install -e .
+```
 
 ## How it works
 
@@ -41,21 +89,6 @@ Ondina adds a few small hooks to pyatv: it lets `stream_file()` take a live sour
 instead of a file, makes the receiver buffer configurable (pyatv uses a fixed 1.5 s),
 keeps a handle on each session (to notice when a speaker closes it, and to update the
 song title mid-stream), and uses one DACP identity so speakers can send commands back.
-
-## Install
-
-**Installer**: download `Ondina-<version>-setup.exe` from
-[Releases](https://github.com/gianmarco112/ondina/releases). It installs for your
-user only (no administrator rights). A portable zip is there too.
-
-**From source** (Windows 10/11, Python 3.10+):
-
-```powershell
-git clone https://github.com/gianmarco112/ondina
-cd ondina
-python -m venv .venv
-.venv\Scripts\pip install -e .
-```
 
 ## Use
 
@@ -112,7 +145,8 @@ held and no packet had to be resent. Measured with a microphone next to it
 | Gaming | 100 ms | 0.25 s |
 | Gaming | 50 ms | 0.15 s, but only 3 of 5 clicks heard: late packets are dropped |
 
-So 100 ms is the default; 50 ms is offered but marked unstable.
+> [!WARNING]
+> **Gaming mode is experimental.** 100 ms is the default; 50 ms is offered but marked unstable.
 
 Expect about 0.25 s in total in gaming mode (PC + buffer + the HomePod's own output),
 not the 20–30 ms of a wired headset: AirPlay is built for music, not games. Fine for
@@ -226,6 +260,9 @@ add a matching audio delay in the video player.
 
 ## Not yet tested on real devices
 
+> [!IMPORTANT]
+> The features below are not fully validated on physical devices.
+
 Version 0.2 features were written and checked without playing any sound (unit tests
 with simulated speakers, a local test of the remote-control server, reading the
 Windows media session). These still need a real try:
@@ -296,13 +333,13 @@ Ondina is MIT-licensed (see [LICENSE](LICENSE)). Dependencies:
 | darkdetect | BSD-3-Clause |
 | winrt (pywinrt) | MIT |
 | psutil | BSD-3-Clause |
+| Pillow | MIT-CMU (HPND) |
+| certifi (via requests) | MPL-2.0, unmodified |
+| everything else pulled in | MIT, BSD, Apache-2.0 or PSF |
 
 Build tools only (not part of the source): PyInstaller (GPL-2.0 with an exception that
 allows distributing the built app under any licence) and Inno Setup (its own free
 licence).
-| Pillow | MIT-CMU (HPND) |
-| certifi (via requests) | MPL-2.0, unmodified |
-| everything else pulled in | MIT, BSD, Apache-2.0 or PSF |
 
 ## In italiano
 
@@ -326,3 +363,13 @@ tempo reale. È scritto da zero e non contiene codice di altri programmi.
 
 Le funzioni della versione 0.2 non sono ancora state provate con altoparlanti veri:
 vedi *Not yet tested on real devices*.
+
+---
+
+<div align="center">
+
+**Ondina** · Independent open-source project · [MIT License](LICENSE)
+
+<sub>Written from scratch. Not affiliated with Apple and containing no code or assets from any other AirPlay sender. AirPlay and HomePod are trademarks of Apple Inc.</sub>
+
+</div>
